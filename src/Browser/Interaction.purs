@@ -113,7 +113,8 @@ installListeners win canvas = do
           position = Position
             { x: Int.toNumber (Mouse.clientX mouse), y: Int.toNumber (Mouse.clientY mouse) }
         handle handlers e position snapshot
-    cancelInteraction id = withActive \handlers -> RAF.performanceNow >>= handlers.finish Cancelled id
+    cancelInteraction id = withActive \handlers ->
+      RAF.performanceNow >>= handlers.finish Cancelled id
 
   runEffectFn2 observeLayout canvas (mkEffectFn1 refresh)
   onPointer graph PointerEvents.pointerdown \handlers e position snapshot ->
@@ -142,11 +143,13 @@ installListeners win canvas = do
     handlers.move id position snapshot
     handlers.finish Released (Just id) snapshot.now
   for_ [ PointerEvents.pointercancel, PointerEvents.lostpointercapture ] \kind ->
-    on page kind \event -> for_ (Pointer.fromEvent event) \e -> cancelInteraction $ Just $ Pointer.pointerId e
+    on page kind \event -> for_ (Pointer.fromEvent event) \e ->
+      cancelInteraction $ Just $ Pointer.pointerId e
   on page blur \_ -> cancelInteraction Nothing
   on page keydown \event -> for_ (Keyboard.fromEvent event) \e ->
     when (Keyboard.key e == "Escape") (cancelInteraction Nothing)
-  scroll <- Target.eventListener \_ -> withActive \handlers -> readBrowserSnapshot win >>= handlers.scrolled
+  scroll <- Target.eventListener \_ -> withActive \handlers ->
+    readBrowserSnapshot win >>= handlers.scrolled
   Target.addEventListenerWithOptions (EventType "scroll") scroll
     { capture: false, once: false, passive: true } page
   on graph dragstart Event.preventDefault
@@ -210,8 +213,8 @@ createHandlers win blockClick view = do
         stationaryFor = elapsedSince nextDrag.lastMovedAt snapshot.now
       next <- Sim.drag world { elapsed, pointer }
       render (Dragging press nextDrag) next
-      when (not environment.reduced && (stationaryFor < followDuration || Sim.hasDriftingNodes next))
-        requestFrame
+      unless environment.reduced $
+        when (stationaryFor < followDuration || Sim.hasDriftingNodes next) requestFrame
 
     tickReturning now world back = do
       let
@@ -290,7 +293,8 @@ createHandlers win blockClick view = do
               view.hold node
               advance press (Gesture.startDrag position snapshot.now snapshot.scrollY)
         Dragging press drag ->
-          when (samePointer press.pointerId id && Gesture.shouldMove press drag position snapshot.now)
+          when
+            (samePointer press.pointerId id && Gesture.shouldMove press drag position snapshot.now)
             $ advance press (drag { position = position })
         Returning _ -> pure unit
         Idle -> pure unit

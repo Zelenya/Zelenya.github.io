@@ -123,20 +123,22 @@ trackMovement drag now scrollY =
     else tracking { anchor = drag.position, lastMovedAt = now }
 
 -- Starting near the edge alone shouldn't scroll the page
-autoScroll :: Press -> { height :: Distance, position :: Position, elapsed :: Milliseconds } -> Distance
-autoScroll press { height: Pixels height, position: Position position, elapsed: Milliseconds elapsed } =
+autoScroll ::
+  Press -> { height :: Distance, position :: Position, elapsed :: Milliseconds } -> Distance
+autoScroll press { height: Pixels height, position: Position position, elapsed } =
   Pixels movement
   where
   maxZoneHeight = 68.0
   zoneFraction = 0.12
   maxSpeed = 0.58
-  maxFrameTime = 34.0
+  maxFrameTime = Milliseconds 34.0
+  Milliseconds frameTime = clamp (Milliseconds 0.0) maxFrameTime elapsed
   Position start = press.start
   DragThreshold (Pixels limit) = dragThreshold press.input
   travel = position.y - start.y
   sideways = abs (position.x - start.x)
   zone = min maxZoneHeight (height * zoneFraction)
-  scrollBy gap = clamp 0.0 maxFrameTime elapsed * maxSpeed * clamp 0.0 1.0 (1.0 - gap / zone)
+  scrollBy gap = frameTime * maxSpeed * clamp 0.0 1.0 (1.0 - gap / zone)
   movement
     | not (isTouch press.input) || height <= 0.0 || abs travel <= max limit sideways = 0.0
     | travel > 0.0 = scrollBy (height - position.y)

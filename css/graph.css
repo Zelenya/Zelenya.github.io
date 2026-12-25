@@ -6,9 +6,12 @@
 }
 
 :root {
-  --navy: #20255a;
-  --pink: #ff88b3;
-  --cream: #ffedac;
+  --navy: #1d2253;
+  --ink: #fffaf6;
+  --pink: #ff89b5;
+  --cream: #ffeba9;
+  --lilac: #dfdafa;
+  --thread: #fff0be;
 }
 
 body {
@@ -18,8 +21,10 @@ body {
   display: grid;
   place-items: center;
   background: var(--navy);
-  color: #fffefa;
-  font: 490 clamp(16px, min(1.34vw, 2.56svh), 24px)/1.16 Outfit, sans-serif;
+  color: var(--ink);
+  font: 515 clamp(16px, min(1.39vw, 2.6svh), 23px)/1.16 Outfit, sans-serif;
+  font-kerning: normal;
+  -webkit-font-smoothing: antialiased;
 }
 
 main {
@@ -36,16 +41,17 @@ svg {
 }
 
 line {
-  stroke: #fcf6bd;
+  stroke: var(--thread);
   stroke-linecap: round;
-  stroke-width: 1.45;
+  stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
-  opacity: calc(.72 * var(--stretch, 1));
+  opacity: calc(.68 * var(--stretch, 1));
 }
 
 .care-connection {
   stroke-dasharray: 1 6;
-  opacity: calc(.45 * var(--stretch, 1));
+  stroke-width: 1.7;
+  opacity: calc(.6 * var(--stretch, 1));
 }
 
 ul {
@@ -56,7 +62,7 @@ ul {
 
 li {
   --diameter: .77em;
-  --gap: calc(var(--diameter) / 2 + 10px);
+  --gap: calc(var(--diameter) / 2 + var(--space, 10px));
   position: absolute;
   left: var(--x);
   top: var(--y);
@@ -65,6 +71,7 @@ li {
 a {
   position: absolute;
   inset: -22px;
+  scroll-margin-block: 60px;
   color: inherit;
   text-decoration: none;
 }
@@ -101,13 +108,17 @@ li::before {
 
 .label {
   width: max-content;
-  letter-spacing: -.014em;
+  letter-spacing: -.015em;
+  word-spacing: .025em;
   text-align: center;
 }
 
-a:hover .label, a:focus-visible .label {
-  text-decoration: underline;
-  text-underline-offset: .22em;
+@media (hover: hover) {
+  a:hover .label {
+    color: var(--ink);
+    text-decoration: underline 1.5px var(--pink);
+    text-underline-offset: .15em;
+  }
 }
 
 a:focus-visible {
@@ -115,8 +126,11 @@ a:focus-visible {
 }
 
 a:focus-visible .label {
+  text-decoration: none;
   outline: 2px solid var(--cream);
-  outline-offset: 4px;
+  outline-offset: 3px;
+  box-shadow: 0 0 0 7px var(--navy);
+  border-radius: .12em;
 }
 
 .major {
@@ -124,19 +138,20 @@ a:focus-visible .label {
 }
 
 .major .label {
-  font-size: 1.27em;
-  font-weight: 645;
-  letter-spacing: -.032em;
-  line-height: 1.06;
+  font-size: 1.31em;
+  font-weight: 660;
+  letter-spacing: -.034em;
+  line-height: 1.04;
 }
 
 .care {
-  --diameter: 1.45em;
+  --diameter: 1.5em;
+  --gap: .98em;
   color: var(--pink);
 }
 
 .care .mark {
-  box-shadow: 0 0 0 4px var(--navy), 0 0 0 5px #ff88b3aa, 0 0 0 8px var(--navy);
+  box-shadow: 0 0 0 4px var(--navy), 0 0 0 5px color-mix(in srgb, var(--pink) 67%, transparent), 0 0 0 8px var(--navy);
 }
 
 .care .mark::before {
@@ -148,13 +163,15 @@ a:focus-visible .label {
 }
 
 .care .label {
-  font-size: 1.62em;
-  font-weight: 755;
-  letter-spacing: -.048em;
+  font-size: 1.82em;
+  font-weight: 750;
+  font-feature-settings: "ss01";
+  letter-spacing: -.045em;
+  line-height: 1;
 }
 
 .project {
-  --diameter: 1.28em;
+  --diameter: 1.22em;
   color: var(--cream);
 }
 
@@ -165,31 +182,30 @@ a:focus-visible .label {
 }
 
 .project .label {
-  font-size: .965em;
-  font-weight: 590;
-  line-height: 1.12;
+  font-size: .96em;
+  font-weight: 565;
+  letter-spacing: -.008em;
+  line-height: 1.14;
 }
 
 .soon .mark {
-  border: 1.7px dashed var(--pink);
+  border: 2px dashed var(--pink);
   background: var(--navy);
-}
-
-.soon .label {
-  color: #ebe8f8;
 }
 
 small {
   display: block;
   margin-top: 4px;
-  font-size: max(.81em, 13px);
-  color: #d0d5fa;
-  font-weight: 425;
+  font-size: max(.8em, 13px);
+  letter-spacing: .012em;
+  color: var(--lilac);
+  font-weight: 430;
 }
 
 .link {
-  --diameter: .68em;
-  color: #f7dbed;
+  --diameter: .65em;
+  --space: 9px;
+  color: var(--lilac);
 }
 
 .link .mark {
@@ -197,13 +213,18 @@ small {
   border: 2px solid var(--pink);
 }
 
-.link .label, .contact .label {
-  font-size: max(14px, .88em);
-  font-weight: 415;
-  letter-spacing: .007em;
+.link .label {
+  font-size: max(14px, .89em);
+  font-weight: 440;
+  letter-spacing: .005em;
 }
 
-.contact .label { font-weight: 550; }
+.contact .label {
+  font-size: 1.06em;
+  font-weight: 630;
+  letter-spacing: -.02em;
+}
+
 #eng .label, #fp .label { width: min-content; }
 #book .label { width: 7em; }
 
@@ -213,34 +234,38 @@ small {
   .desktop-right .label { translate: var(--gap) -50%; text-align: left; }
   .desktop-above .label { translate: -50% calc(-100% - var(--gap)); }
   .desktop-below .label { translate: -50% var(--gap); }
-  #eng .label { translate: -40% var(--gap); }
-  #design .label { translate: -105% var(--gap); }
-  #fp .label { translate: 0 var(--gap); text-align: left; }
+  #design .label { translate: -80% var(--gap); }
+  #fp .label { translate: 3px var(--gap); text-align: left; }
   #ill .label { translate: -9% calc(-100% - var(--gap)); }
-  #art .label { translate: 0 calc(-100% - var(--gap)); }
+  #art .label { translate: 6px calc(-100% - var(--gap)); }
+  #writing { --space: 13px; }
 }
 
 @media (820px < width < 1180px) {
   #game .label { width: 5em; }
-  #eng .label { font-size: 19px; }
-  #ill .label { translate: -15% calc(-100% - var(--gap)); }
+}
+
+@media (820px < width < 960px) {
+  .contact .label { width: 4em; }
 }
 
 @media (width <= 820px) {
-  body { font-size: clamp(15px, 4.17vw, 18px); }
-  main { width: min(100%, 460px); height: 1340px; }
+  body { font-size: clamp(15px, 4.4vw, 19px); }
+  main { width: min(100%, 520px); height: 1340px; }
   .desktop { display: none; }
   li { left: var(--mx); top: var(--my); }
   .mobile-left .label { translate: calc(-100% - var(--gap)) -50%; text-align: right; }
   .mobile-right .label { translate: var(--gap) -50%; text-align: left; }
   .mobile-above .label { translate: -50% calc(-100% - var(--gap)); }
   .mobile-below .label { translate: -50% var(--gap); }
-  .major .label { font-size: clamp(18px, 5.2vw, 22px); }
-  .care .label { font-size: 25px; }
-  .project .label { font-size: clamp(14px, 4vw, 15px); }
-  .link .label { font-size: 14px; }
-  #garden .label { margin-top: 6px; }
-  #water .label { translate: -72% var(--gap); }
+  .major .label { font-size: clamp(18px, 5.4vw, 23px); }
+  .care .label { font-size: clamp(26px, 7.2vw, 31px); }
+  .project .label { font-size: clamp(15px, 4.1vw, 17px); }
+  .link .label { font-size: clamp(14px, 3.85vw, 16px); }
+  #ill { --space: 21px; }
+  #pics, #fp { --space: min(3vw, 15px); }
+  #garden .label { margin-top: 3px; }
+  #water .label { translate: calc(-50% - 7px) calc(var(--gap) + 5px); }
   #game .label { width: 5em; }
 }
 

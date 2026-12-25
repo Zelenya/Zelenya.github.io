@@ -77,10 +77,10 @@ mobile = { width: 390.0, height: 1340.0, target }
     FunctionalProgramming -> at 230.0 936.0 OnRight
     Course -> at 123.0 995.0 Below
     AlphabetBook -> at 285.0 1042.0 Below
-    Teaching -> at 195.0 1070.0 OnLeft
-    ImpurePics -> at 136.0 1160.0 OnLeft
-    YouTube -> at 62.0 1236.0 Below
-    Jay -> at 254.0 1204.0 OnLeft
-    Email -> at 201.0 1273.0 Below
-    LinkedIn -> at 306.0 1273.0 Below
-    CV -> at 326.0 1150.0 OnRight
+    Teaching -> at 189.0 1060.0 OnLeft
+    ImpurePics -> at 151.0 1127.0 OnLeft
+    YouTube -> at 242.0 1136.0 OnRight
+    Jay -> at 195.0 1230.0 Above
+    Email -> at 84.0 1269.0 Below
+    LinkedIn -> at 195.0 1287.0 Below
+    CV -> at 306.0 1269.0 Below
