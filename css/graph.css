@@ -14,6 +14,7 @@
 body {
   margin: 0;
   min-height: 100svh;
+  overflow-x: clip;
   display: grid;
   place-items: center;
   background: var(--navy);
@@ -39,12 +40,12 @@ line {
   stroke-linecap: round;
   stroke-width: 1.45;
   vector-effect: non-scaling-stroke;
-  opacity: .72;
+  opacity: calc(.72 * var(--stretch, 1));
 }
 
-.tether {
+.care-connection {
   stroke-dasharray: 1 6;
-  opacity: .45;
+  opacity: calc(.45 * var(--stretch, 1));
 }
 
 ul {
@@ -68,6 +69,21 @@ a {
   text-decoration: none;
 }
 
+/* Keep an opaque backing between the fading marker and the lines */
+li::before {
+  content: "";
+  position: absolute;
+  translate: -50% -50%;
+  width: var(--diameter);
+  height: var(--diameter);
+  border-radius: 50%;
+  background: var(--navy);
+  box-shadow: 0 0 1px 2.5px var(--navy);
+  pointer-events: none;
+}
+.project::before { border-radius: 30%; rotate: -8deg; }
+.care::before { box-shadow: 0 0 0 8px var(--navy); }
+
 .mark, .label {
   position: absolute;
   left: 50%;
@@ -81,7 +97,6 @@ a {
   height: var(--diameter);
   border-radius: 50%;
   background: var(--pink);
-  box-shadow: 0 0 0 4px var(--navy);
 }
 
 .label {
@@ -121,15 +136,15 @@ a:focus-visible .label {
 }
 
 .care .mark {
-  display: grid;
-  place-items: center;
   box-shadow: 0 0 0 4px var(--navy), 0 0 0 5px #ff88b3aa, 0 0 0 8px var(--navy);
 }
 
 .care .mark::before {
-  content: "♥";
-  color: var(--navy);
-  font: .91em/1 sans-serif;
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: var(--navy);
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 26C13 23 7 18 7 13.5C7 8 14 7 16 12C18 7 25 8 25 13.5C25 18 19 23 16 26Z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
 .care .label {
@@ -228,3 +243,60 @@ small {
   #water .label { translate: -72% var(--gap); }
   #game .label { width: 5em; }
 }
+
+.care, .interactive li {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Leave vertical swipes on labels for page scrolling */
+.interactive li:not(.care) {
+  cursor: grab;
+  touch-action: pan-y pinch-zoom;
+}
+
+.interactive a { cursor: pointer; }
+.interactive li:not(.care) .mark { touch-action: pinch-zoom; }
+.interactive li:not(.care) .mark::after {
+  content: "";
+  position: absolute;
+  inset: 50% auto auto 50%;
+  translate: -50% -50%;
+  width: 40px;
+  height: 40px;
+}
+
+/* When links cross, invisible padding can steal a tap from the next link */
+.moving a { inset: 0; pointer-events: none; }
+.moving a :is(.mark, .label) { pointer-events: auto; }
+.interactive.moving li:not(.care) .mark::after {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+}
+/* A link's padding must never cover the visible text of its neighbour */
+main:not(.moving) .label { z-index: 1; }
+.moving .label { transform: var(--label-adjustment, none); }
+.moving li { z-index: var(--layer, 0); }
+/* Leave the empty corners of a label clear for passing connections */
+.moving .label::before {
+  content: "";
+  position: absolute;
+  inset: .14em -.08em .09em;
+  z-index: -1;
+  border-radius: .25em;
+  background: var(--navy);
+  box-shadow: 0 0 2px .5px var(--navy);
+  pointer-events: none;
+}
+.moving :is(.mark, .label) { opacity: var(--visibility, 1); }
+.moving line { stroke-opacity: var(--visibility, 1); }
+.moving li.covered .label { pointer-events: none; }
+.moving li:has(a:focus-visible) { z-index: 4; }
+.moving a:focus-visible :is(.mark, .label) { opacity: 1; }
+@media (prefers-reduced-motion: no-preference) {
+  .moving :is(.mark, .label) { transition: opacity 95ms ease-out; }
+  .moving line { transition: stroke-opacity 95ms ease-out; }
+  .moving .crowded :is(.mark, .label), .moving line.crowded { transition-delay: 100ms; }
+}
+.interactive .held, .interactive .held a { cursor: grabbing; }

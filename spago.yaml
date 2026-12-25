@@ -2,16 +2,24 @@ package:
   name: zelenya
   dependencies:
     - arrays
+    - datetime
     - effect
+    - foldable-traversable
+    - hylograph-forces
     - hylograph-selection
+    - hylograph-transitions
+    - integers
     - maybe
+    - numbers
+    - nullable
     - prelude
-  test:
-    main: Test.Main
-    dependencies:
-      - assert
-      - console
-      - foldable-traversable
+    - refs
+    - transformers
+    - web-dom
+    - web-events
+    - web-html
+    - web-pointerevents
+    - web-uievents
 workspace:
   packageSet:
     registry: 88.0.0

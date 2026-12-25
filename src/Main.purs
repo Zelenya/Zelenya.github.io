@@ -4,11 +4,22 @@ import Prelude
 
 import Data.Maybe (Maybe(..))
 import Effect (Effect)
-import Graph (Connection, Kind(..), Node(..), ProjectStatus(..), describe, mainConnections, nodes)
+import Graph.Geometry (Position(..))
+import Graph.Layout (LabelSide(..), Layout, desktop, mobile)
+import Graph.Model
+  ( Connection
+  , ConnectionKind(..)
+  , Kind(..)
+  , Node(..)
+  , ProjectStatus(..)
+  , connectionKind
+  , describe
+  , mainConnections
+  , nodes
+  )
 import Hylograph.HATS (ElementType(..), Tree, elem, siblings)
 import Hylograph.HATS.Friendly as F
 import Hylograph.HATS.InterpreterTick (rerender)
-import Layout (LabelSide(..), Layout, desktop, mobile)
 
 main :: Effect Unit
 main = void $ rerender "main" $ siblings
@@ -21,16 +32,27 @@ connections name layout = elem SVG
   , F.viewBox 0.0 0.0 layout.width layout.height
   , F.preserveAspectRatio "none"
   ]
-  (map (connection layout) mainConnections)
+  (map (renderConnection layout) mainConnections)
 
-connection :: Layout -> Connection -> Tree
-connection layout { child, parent } =
+renderConnection :: Layout -> Connection -> Tree
+renderConnection layout connection@{ child, parent } =
   let
-    start = (layout.target parent).position
-    end = (layout.target child).position
-    style = if parent == Care then [ F.class_ "tether" ] else []
+    Position start = (layout.target parent).position
+    Position end = (layout.target child).position
+    style = case connectionKind connection of
+      CareConnection -> [ F.class_ "care-connection" ]
+      BranchConnection -> []
   in
-    elem Line ([ F.x1 start.x, F.y1 start.y, F.x2 end.x, F.y2 end.y ] <> style) []
+    elem Line
+      ( [ F.attr "data-child" (describe child).key
+        , F.x1 start.x
+        , F.y1 start.y
+        , F.x2 end.x
+        , F.y2 end.y
+        ]
+          <> style
+      )
+      []
 
 renderNode :: Node -> Tree
 renderNode node =
@@ -38,18 +60,24 @@ renderNode node =
     info = describe node
     large = desktop.target node
     small = mobile.target node
+    Position largePosition = large.position
+    Position smallPosition = small.position
     major = if info.mainParent == Just Care then " major" else ""
-    classes kind =
-      kind <> major <> " desktop-" <> sideName large.labelSide <> " mobile-" <> sideName small.labelSide
+    classes kind = kind
+      <> major
+      <> " desktop-"
+      <> sideName large.labelSide
+      <> " mobile-"
+      <> sideName small.labelSide
     percent n size = "calc(100% * " <> show n <> " / " <> show size <> ")"
     placement = "--x:"
-      <> percent large.position.x desktop.width
+      <> percent largePosition.x desktop.width
       <> ";--y:"
-      <> percent large.position.y desktop.height
+      <> percent largePosition.y desktop.height
       <> ";--mx:"
-      <> percent small.position.x mobile.width
+      <> percent smallPosition.x mobile.width
       <> ";--my:"
-      <> percent small.position.y mobile.height
+      <> percent smallPosition.y mobile.height
     label = elem Span [ F.attr "textContent" info.label ] []
     content caption =
       [ elem Span [ F.class_ "mark", F.attr "aria-hidden" "true" ] []

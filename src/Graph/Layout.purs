@@ -1,17 +1,21 @@
-module Layout (LabelSide(..), Position, Target, Layout, desktop, mobile) where
+module Graph.Layout (LabelSide(..), Viewport(..), Target, Layout, desktop, mobile) where
 
-import Graph (Node(..))
+import Prelude
+
+import Graph.Geometry (Position(..))
+import Graph.Model (Node(..))
 
 data LabelSide = Above | Below | OnLeft | OnRight
 
-type Position = { x :: Number, y :: Number }
+data Viewport = Desktop | Mobile
+  derive (Eq)
 
 type Target = { position :: Position, labelSide :: LabelSide }
 
 type Layout = { width :: Number, height :: Number, target :: Node -> Target }
 
 at :: Number -> Number -> LabelSide -> Target
-at x y labelSide = { position: { x, y }, labelSide }
+at x y labelSide = { position: Position { x, y }, labelSide }
 
 desktop :: Layout
 desktop = { width: 1440.0, height: 860.0, target }

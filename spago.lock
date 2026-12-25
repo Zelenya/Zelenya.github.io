@@ -6,18 +6,28 @@
         "core": {
           "dependencies": [
             "arrays",
+            "datetime",
             "effect",
+            "foldable-traversable",
+            "hylograph-forces",
             "hylograph-selection",
+            "hylograph-transitions",
+            "integers",
             "maybe",
-            "prelude"
+            "nullable",
+            "numbers",
+            "prelude",
+            "refs",
+            "transformers",
+            "web-dom",
+            "web-events",
+            "web-html",
+            "web-pointerevents",
+            "web-uievents"
           ]
         },
         "test": {
-          "dependencies": [
-            "assert",
-            "console",
-            "foldable-traversable"
-          ]
+          "dependencies": []
         }
       }
     },
@@ -739,16 +749,6 @@
         "unsafe-coerce"
       ]
     },
-    "assert": {
-      "type": "registry",
-      "version": "6.0.1",
-      "integrity": "sha256-gEm4gm/n8vlSps/sb5HIhOXKW8g6T8xvrVatZtIPNNo=",
-      "dependencies": [
-        "console",
-        "effect",
-        "prelude"
-      ]
-    },
     "bifunctors": {
       "type": "registry",
       "version": "6.1.1",
@@ -791,15 +791,6 @@
         "partial",
         "prelude",
         "strings"
-      ]
-    },
-    "console": {
-      "type": "registry",
-      "version": "6.1.1",
-      "integrity": "sha256-eaugMKE5E4/lqyt5eCWXOCWJr9UxB+X1F7EMFSm1Wdw=",
-      "dependencies": [
-        "effect",
-        "prelude"
       ]
     },
     "const": {
@@ -1050,6 +1041,28 @@
         "maybe",
         "ordered-collections",
         "prelude",
+        "tuples"
+      ]
+    },
+    "hylograph-forces": {
+      "type": "registry",
+      "version": "0.2.0",
+      "integrity": "sha256-Pr8L2ezn6omDAHGwE0WzRHGMV0JF7F414KhyoVYj6kE=",
+      "dependencies": [
+        "arrays",
+        "effect",
+        "either",
+        "foldable-traversable",
+        "functions",
+        "integers",
+        "lists",
+        "maybe",
+        "nullable",
+        "numbers",
+        "ordered-collections",
+        "prelude",
+        "refs",
+        "st",
         "tuples"
       ]
     },
@@ -1567,6 +1580,21 @@
         "web-events",
         "web-file",
         "web-storage"
+      ]
+    },
+    "web-pointerevents": {
+      "type": "registry",
+      "version": "2.0.1",
+      "integrity": "sha256-qlVldrIHa3/VOixQSLZC6hVbSz9U3WYsmOgFv1PgsGU=",
+      "dependencies": [
+        "effect",
+        "maybe",
+        "prelude",
+        "unsafe-coerce",
+        "web-dom",
+        "web-events",
+        "web-html",
+        "web-uievents"
       ]
     },
     "web-storage": {

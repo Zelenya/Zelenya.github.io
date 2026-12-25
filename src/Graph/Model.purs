@@ -1,9 +1,11 @@
-module Graph
+module Graph.Model
   ( Node(..)
   , Kind(..)
   , ProjectStatus(..)
   , Details
   , Connection
+  , ConnectionKind(..)
+  , connectionKind
   , nodes
   , describe
   , mainConnections
@@ -120,15 +122,19 @@ describe = case _ of
   Jay -> node "contact" "Hello, I'm Jay" Contact Nothing
   Email -> link "email" "Email" Jay "mailto:zelenskyi.yevhenii@proton.me"
   LinkedIn -> link "li" "LinkedIn" Jay "https://www.linkedin.com/in/zelenya"
-  CV ->
-    link "cv" "CV" Jay "https://drive.google.com/drive/folders/0B6eLHs-RKIAGQkN1czJnLUJGdms"
+  CV -> link "cv" "CV" Jay "https://drive.google.com/drive/folders/0B6eLHs-RKIAGQkN1czJnLUJGdms"
   where
   node key label kind mainParent = { key, label, kind, mainParent }
   concept key label parent = node key label Concept (Just parent)
-  project key label parent url = node key label (Project (Published url)) (Just parent)
+  project key label parent url = node key label (Project $ Published url) (Just parent)
   link key label parent url = node key label (Link url) (Just parent)
 
 type Connection = { parent :: Node, child :: Node }
+
+data ConnectionKind = CareConnection | BranchConnection
+
+connectionKind :: Connection -> ConnectionKind
+connectionKind { parent } = if parent == Care then CareConnection else BranchConnection
 
 mainConnections :: Array Connection
 mainConnections = Array.mapMaybe mainConnection nodes
