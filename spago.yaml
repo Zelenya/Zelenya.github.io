@@ -1,0 +1,17 @@
+package:
+  name: zelenya
+  dependencies:
+    - arrays
+    - effect
+    - hylograph-selection
+    - maybe
+    - prelude
+  test:
+    main: Test.Main
+    dependencies:
+      - assert
+      - console
+      - foldable-traversable
+workspace:
+  packageSet:
+    registry: 88.0.0
