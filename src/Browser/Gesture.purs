@@ -75,21 +75,19 @@ intent press point = classify (dragThreshold press.input) (offsetFrom press.star
     | otherwise = Drag
 
 easedDragOffset :: DragThreshold -> Offset -> Offset
-easedDragOffset (DragThreshold (Pixels limit)) movement@(Offset delta) =
+easedDragOffset (DragThreshold (Pixels limit)) movement@(Offset delta) = do
   let
     dragEaseDistance = 10.0
     Pixels travel = distance movement
     gain = max 0.0 (1.0 - exp ((limit - travel) / dragEaseDistance))
-  in
-    Offset { x: delta.x * gain, y: delta.y * gain }
+  Offset { x: delta.x * gain, y: delta.y * gain }
 
 dragOffset :: Press -> Position -> Distance -> Offset
-dragOffset press point (Pixels scrollY) =
+dragOffset press point (Pixels scrollY) = do
   let
     Pixels startScrollY = press.startScrollY
     Offset pull = easedDragOffset (dragThreshold press.input) (offsetFrom press.start point)
-  in
-    Offset $ pull { y = pull.y + scrollY - startScrollY }
+  Offset $ pull { y = pull.y + scrollY - startScrollY }
 
 -- Comparing consecutive events would miss a slow drag
 withinMovementTolerance :: Position -> Position -> Boolean
@@ -98,21 +96,17 @@ withinMovementTolerance anchor point = distance (offsetFrom anchor point) <= mov
   movementTolerance = Pixels 3.0
 
 startDrag :: Position -> Timestamp -> Distance -> Drag
-startDrag position now scrollY =
+startDrag position now scrollY = do
   let
     Milliseconds firstFrame = initialFrameDuration
-  in
-    { position, anchor: position, lastFrameAt: now - firstFrame, lastMovedAt: now, scrollY }
+  { position, anchor: position, lastFrameAt: now - firstFrame, lastMovedAt: now, scrollY }
 
 shouldMove :: Press -> Drag -> Position -> Timestamp -> Boolean
-shouldMove press drag position now =
+shouldMove press drag position now = do
   let
-    tremor = isTouch press.input
-      && elapsedSince drag.lastMovedAt now
-      >= tremorDelay
-      && withinMovementTolerance drag.anchor position
-  in
-    position /= drag.position && not tremor
+    resting = elapsedSince drag.lastMovedAt now >= tremorDelay
+    tremor = isTouch press.input && resting && withinMovementTolerance drag.anchor position
+  position /= drag.position && not tremor
 
 trackMovement ::
   Drag ->
@@ -124,14 +118,13 @@ trackMovement ::
   , paused :: Boolean
   , resuming :: Boolean
   }
-trackMovement drag now scrollY =
+trackMovement drag now scrollY = do
   let
     tracking = drag { lastFrameAt = now, scrollY = scrollY }
     -- Reset the anchor only once per pause so slow movements still add up
-    reachedRest = elapsedSince drag.lastMovedAt drag.lastFrameAt
-      < tremorDelay
-      && elapsedSince drag.lastMovedAt now
-      >= tremorDelay
+    previousStillTime = elapsedSince drag.lastMovedAt drag.lastFrameAt
+    currentStillTime = elapsedSince drag.lastMovedAt now
+    reachedRest = previousStillTime < tremorDelay && currentStillTime >= tremorDelay
     next
       | scrollY /= drag.scrollY || not (withinMovementTolerance drag.anchor drag.position) =
         tracking { anchor = drag.position, lastMovedAt = now }
@@ -140,15 +133,14 @@ trackMovement drag now scrollY =
     pauseAfter = Milliseconds 36.0
     stationaryFor = elapsedSince next.lastMovedAt now
     paused = stationaryFor >= pauseAfter
-    resuming = elapsedSince drag.lastMovedAt now >= pauseAfter && not paused
+    resuming = currentStillTime >= pauseAfter && not paused
     elapsed = elapsedSince drag.lastFrameAt now
-  in
-    { movement: next
-    , elapsed: if resuming then min elapsed initialFrameDuration else elapsed
-    , stationaryFor
-    , paused
-    , resuming
-    }
+  { movement: next
+  , elapsed: if resuming then min elapsed initialFrameDuration else elapsed
+  , stationaryFor
+  , paused
+  , resuming
+  }
 
 -- Starting near the edge alone shouldn't scroll the page
 autoScroll ::

@@ -28,8 +28,17 @@ import Data.Number (abs)
 import Data.Time.Duration (Milliseconds)
 import Data.Traversable (mapAccumR)
 import Graph.Geometry
-  ( Distance(..), NodeBounds, Offset(..), Position(..), Rectangle
-  , addOffsets, distance, offsetFrom, rectangleGap, translate, zeroOffset
+  ( Distance(..)
+  , NodeBounds
+  , Offset(..)
+  , Position(..)
+  , Rectangle
+  , addOffsets
+  , distance
+  , offsetFrom
+  , rectangleGap
+  , translate
+  , zeroOffset
   )
 import Graph.Layout (Measured, Viewport(..))
 import Graph.Model (ConnectionKind(..), Node)
@@ -62,7 +71,7 @@ connectionFade = case _ of
 
 connectionOpacity ::
   Viewport -> { kind :: ConnectionKind, restLength :: Distance } -> Distance -> Number
-connectionOpacity viewport { kind, restLength: Pixels rest } =
+connectionOpacity viewport { kind, restLength: Pixels rest } = do
   let
     { start: Pixels start, range: Pixels range } = connectionFade viewport
     careSlack = 4.0
@@ -71,8 +80,7 @@ connectionOpacity viewport { kind, restLength: Pixels rest } =
       CareConnection -> careSlack
       BranchConnection -> max minimumSlack (start - rest)
     smoothstep t = t * t * (3.0 - 2.0 * t)
-  in
-    \(Pixels current) -> 1.0 - smoothstep (clamp 0.0 1.0 ((current - rest - slack) / range))
+  \(Pixels current) -> 1.0 - smoothstep (clamp 0.0 1.0 ((current - rest - slack) / range))
 
 type Placement =
   { node :: Node
@@ -101,28 +109,26 @@ labelAxes ::
   NodeBounds ->
   Offset ->
   { slideAxis :: LabelAxis, inwardAxis :: LabelAxis, slideHorizontally :: Boolean }
-labelAxes area home movement =
+labelAxes area home movement = do
   let
     Position dot = translate home.marker movement
     Position text = translate home.label.center movement
     margin = 5.0
-    axis marker label half size gutter =
+    axis marker label half size gutter = do
       let
         low = half + margin - gutter
-      in
-        { marker, label, low, high: size - low, clearance: home.radius + half + margin }
+      { marker, label, low, high: size - low, clearance: home.radius + half + margin }
     x = axis dot.x text.x home.label.halfWidth area.width area.gutter
     y = axis dot.y text.y home.label.halfHeight area.height 0.0
-  in
-    if abs (text.y - dot.y) > home.radius + home.label.halfHeight
-    then { slideAxis: x, inwardAxis: y, slideHorizontally: true }
-    else { slideAxis: y, inwardAxis: x, slideHorizontally: false }
+  if abs (text.y - dot.y) > home.radius + home.label.halfHeight
+  then { slideAxis: x, inwardAxis: y, slideHorizontally: true }
+  else { slideAxis: y, inwardAxis: x, slideHorizontally: false }
 
 -- Keep the label on the same side through small reversals
 fitLabel :: forall r. Area r -> NodeBounds -> LabelAdjustment -> Offset -> LabelAdjustment
 fitLabel area home previous movement
   | movement == zeroOffset = noAdjustment
-  | otherwise =
+  | otherwise = do
     let
       { slideAxis, inwardAxis, slideHorizontally } = labelAxes area home movement
       Pixels moved = distance movement
@@ -152,8 +158,7 @@ fitLabel area home previous movement
         if slideHorizontally
         then Offset { x: slide, y: inwardShift }
         else Offset { x: inwardShift, y: slide }
-    in
-      { offset, direction }
+    { offset, direction }
 
 type Body r =
   { node :: Node
@@ -177,7 +182,7 @@ placements now bodies = map _.placement $ Array.sortWith _.index placed
     Descendant _ -> 2
     Parent -> 1
     Independent -> if body.nodeOffset == zeroOffset then 0 else 1
-  place foreground { index, body, layer: paintLayer } =
+  place foreground { index, body, layer: paintLayer } = do
     let
       { home, nodeOffset } = body
       text = home.label { center = translate home.label.center nodeOffset }
@@ -189,12 +194,11 @@ placements now bodies = map _.placement $ Array.sortWith _.index placed
       fullFadeTravel = 32.0
       overlapTolerance = 7.0
       dimmest = 0.2
-      fade level other =
+      fade level other = do
         let
           nearest = min (rectangleGap marker other.box) (rectangleGap label other.box)
           fraction = clamp 0.0 1.0 (nearest / other.fadeRadius)
-        in
-          min level (dimmest + (1.0 - dimmest) * fraction)
+        min level (dimmest + (1.0 - dimmest) * fraction)
       visibility
         | not (isDescendant body.relation) = NoDelay $ foldl fade 1.0 foreground
         | Array.any (\other -> rectangleGap label other.box < -overlapTolerance) foreground =
@@ -207,20 +211,19 @@ placements now bodies = map _.placement $ Array.sortWith _.index placed
         | nodeOffset == zeroOffset = foreground
         | isCovered visibility = add marker foreground
         | otherwise = add marker (add label foreground)
-    in
-      { accum: visible
-      , value:
-          { index
-          , placement:
-              { node: body.node
-              , nodeOffset
-              , labelOffset
-              , layer: paintLayer
-              , visibility
-              , ring: Ripple.ring now body.wave
-              }
-          }
-      }
+    { accum: visible
+    , value:
+        { index
+        , placement:
+            { node: body.node
+            , nodeOffset
+            , labelOffset
+            , layer: paintLayer
+            , visibility
+            , ring: Ripple.ring now body.wave
+            }
+        }
+    }
 
 type Located =
   { node :: Node
@@ -231,17 +234,16 @@ type Located =
   }
 
 locate :: Array Measured -> Array Placement -> Array Located
-locate = Array.zipWith \{ node, bounds } pose ->
+locate = Array.zipWith \{ node, bounds } pose -> do
   let
     center = translate bounds.marker pose.nodeOffset
     labelOrigin = translate bounds.label.center pose.nodeOffset
-  in
-    { node
-    , labelOrigin
-    , marker: { center, halfWidth: bounds.radius, halfHeight: bounds.radius }
-    , label: bounds.label { center = translate labelOrigin pose.labelOffset }
-    , visible: not (isCovered pose.visibility)
-    }
+  { node
+  , labelOrigin
+  , marker: { center, halfWidth: bounds.radius, halfHeight: bounds.radius }
+  , label: bounds.label { center = translate labelOrigin pose.labelOffset }
+  , visible: not (isCovered pose.visibility)
+  }
 
 type ConnectionPreview = { node :: Node, labelOffset :: Offset }
 
@@ -253,7 +255,7 @@ placeTargetLabel ::
   Maybe ConnectionPreview ->
   { held :: Located, target :: Located } ->
   ConnectionPreview
-placeTargetLabel area items previous { held, target } =
+placeTargetLabel area items previous { held, target } = do
   let
     Position marker = target.marker.center
     Position heldCenter = held.label.center
@@ -294,15 +296,14 @@ placeTargetLabel area items previous { held, target } =
       && Array.all (\item -> item.node == target.node || not item.visible || clear padding box item)
            items
     -- Give the current spot a little slack while a ripple passes
-    choose old =
+    choose old = do
       let
         center@(Position point) = translate target.labelOrigin old.labelOffset
         box = at point.x point.y
-      in
-        if open (Pixels 0.0) box
-        then Just box
-        else minimumBy (comparing (distance <<< offsetFrom center <<< _.center))
-          $ Array.filter (open clearance) candidates
+      if open (Pixels 0.0) box
+      then Just box
+      else minimumBy (comparing (distance <<< offsetFrom center <<< _.center))
+        $ Array.filter (open clearance) candidates
     chosen = case previous of
       Just old
         | old.node == target.node -> choose old
@@ -311,8 +312,7 @@ placeTargetLabel area items previous { held, target } =
     spot = case chosen of
       Just box -> box
       Nothing -> fromMaybe target.label $ Array.find (fits fallbackClearance) candidates
-  in
-    { node: target.node, labelOffset: offsetFrom target.labelOrigin spot.center }
+  { node: target.node, labelOffset: offsetFrom target.labelOrigin spot.center }
 
 highlight :: ConnectionPreview -> Array Placement -> Array Placement
 highlight target = map \pose ->

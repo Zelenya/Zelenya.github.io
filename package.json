@@ -7,6 +7,8 @@
     "npm": ">=11.16.0"
   },
   "scripts": {
+    "format": "iris format --write",
+    "format:check": "iris format --check",
     "test": "spago test",
     "build": "spago build && node build.mjs",
     "build:dev": "spago build && node build.mjs --dev",

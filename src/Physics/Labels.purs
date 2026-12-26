@@ -33,25 +33,23 @@ labelCenter body =
 confineLabel :: forall r. Contain.Region -> LabelState r -> Offset -> Offset
 confineLabel region body shift@(Offset delta)
   | shift == zeroOffset = zeroOffset
-  | otherwise =
+  | otherwise = do
     let
       { halfWidth, halfHeight } = body.home.label
       Position center = labelCenter body
       allowed = Contain.project region 0.0 (halfWidth - labelPadding) (halfHeight - labelPadding)
         (center.x + delta.x) (center.y + delta.y)
       limit amount = clamp (min 0.0 amount) (max 0.0 amount)
-    in
-      Offset { x: limit delta.x (allowed.x - center.x), y: limit delta.y (allowed.y - center.y) }
+    Offset { x: limit delta.x (allowed.x - center.x), y: limit delta.y (allowed.y - center.y) }
 
 retargetLabelShift ::
   forall r s. { previous :: LabelState r, destination :: LabelState s } -> Offset
-retargetLabelShift { previous, destination } =
+retargetLabelShift { previous, destination } = do
   let
     previousLabelCenter = translate (translate previous.home.label.center previous.nodeOffset)
       (addOffsets previous.labelAdjustment.offset previous.labelShift)
     destinationLabelCenter = labelCenter destination
-  in
-    offsetFrom destinationLabelCenter previousLabelCenter
+  offsetFrom destinationLabelCenter previousLabelCenter
 
 -- When a new connection swaps the label's side, take it around its own dot
 settlingLabelOffset ::
@@ -66,12 +64,11 @@ settlingLabelOffset environment body factor
     start@(Offset from) = addOffsets end (addOffsets body.labelAdjustment.offset body.labelShift)
     vertical point = abs point.y > label.halfHeight + radius
     -- Continue on the label's side when it starts off-center
-    around bias coord size half =
+    around bias coord size half = do
       let
         clearance = half + radius + 6.0
         positive = if abs bias > radius then bias > 0.0 else coord < size / 2.0
-      in
-        if positive then clearance else -clearance
+      if positive then clearance else -clearance
     t = factor * (1.0 - factor)
     arc = min 1.0 (6.0 * t)
     bend = scale (arc * (2.0 - arc))

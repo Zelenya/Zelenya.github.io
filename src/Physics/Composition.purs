@@ -37,7 +37,7 @@ shouldRetry tried = case _ of
   maximumAttempts = 24
 
 arrange :: LayoutMode -> Seed -> Canvas -> Connections -> Array Measured -> Effect (Array Measured)
-arrange mode seed canvas connections measured =
+arrange mode seed canvas connections measured = do
   let
     desktopDensity = 0.85
     idealSpacing = sqrt (canvas.width * canvas.height / toNumber (Array.length measured))
@@ -53,11 +53,10 @@ arrange mode seed canvas connections measured =
         result <- tryLayout candidateSeed
         findBestLayout (tried + 1) (lcgNext candidateSeed) (betterLayout best result)
       | otherwise = pure best.layout
-  in
-    case mode of
-      -- Avoid a full reshuffle when the new connection already fits
-      Rebalance -> findBestLayout 0 seed (placeGraph Rebalance canvas connections spacing measured)
-      Fresh -> tryLayout seed >>= findBestLayout 1 (lcgNext seed)
+  case mode of
+    -- Avoid a full reshuffle when the new connection already fits
+    Rebalance -> findBestLayout 0 seed (placeGraph Rebalance canvas connections spacing measured)
+    Fresh -> tryLayout seed >>= findBestLayout 1 (lcgNext seed)
 
 settle ::
   Canvas ->
@@ -76,13 +75,12 @@ settle canvas connections (Pixels spacing) measured initial = do
     attractionStrength = 0.082
     boundaryStrength = 0.45
     velocityRetention = 0.55
-    particle { node, bounds } =
+    particle { node, bounds } = do
       let
         Position p =
           fromMaybe bounds.marker $ _.marker <$> Array.find (\n -> n.node == node) initial
         pin = if node == Care || node == Jay then notNull else const null
-      in
-        { x: p.x, y: p.y, vx: 0.0, vy: 0.0, start: p, fx: pin p.x, fy: pin p.y, node, bounds }
+      { x: p.x, y: p.y, vx: 0.0, vy: 0.0, start: p, fx: pin p.x, fy: pin p.y, node, bounds }
     hasChildren node = Array.any (\child -> parentOf connections child.node == Just node) measured
     relativeLength parent node
       | mobile && parent == Care = 1.05
@@ -94,12 +92,11 @@ settle canvas connections (Pixels spacing) measured initial = do
       pure { source, target, length: spacing * relativeLength parent node }
     edges = Array.catMaybes $ Array.mapWithIndex edge measured
     padding = spacing * if mobile then 0.35 else 0.2
-    region { node } =
+    region { node } = do
       let
         { top, bottom } = regionFor canvas connections node
-      in
-        Contain.within
-          $ Contain.rectangle padding (top + padding) (width - padding) (bottom - padding)
+      Contain.within
+        $ Contain.rectangle padding (top + padding) (width - padding) (bottom - padding)
     -- The forces update this private array of particles in place
     particles = map particle measured
     links = Link.initialize

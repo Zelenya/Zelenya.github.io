@@ -26,11 +26,10 @@ legalParents graph child = Array.filter legal candidates
   where
   candidates = Array.fromFoldable (describe child).mainParent <> alternativeParents child
   root = Array.last $ lineage original child
-  legal parent =
+  legal parent = do
     let
       path = lineage graph parent
-    in
-      Just parent /= parentOf graph child && not (Array.elem child path) && Array.last path == root
+    Just parent /= parentOf graph child && not (Array.elem child path) && Array.last path == root
 
 applyEdits :: Int -> Connections -> Array Connection -> Gen Result
 applyEdits remaining graph undo = do
@@ -39,22 +38,18 @@ applyEdits remaining graph undo = do
       { child, expected: legalParents graph child, actual: availableParents graph child }
     byKey = Array.sortWith (_.key <<< describe)
     mismatch { expected, actual } = byKey expected /= byKey actual
-    keys = show <<< map (_.key <<< describe)
+    keys = map (_.key <<< describe)
     edits = options >>= \{ child, expected } -> expected <#> \parent -> { child, parent }
   case Array.find mismatch options, NEA.fromArray edits of
-    Just { child, expected, actual }, _ -> pure
-      $ Failed
-      $ "Parents for "
-      <> (describe child).key
-      <> " expected "
-      <> keys expected
-      <> ", got "
-      <> keys actual
+    Just { child, expected, actual }, _ -> do
+      let
+        parents = { child: (describe child).key, expected: keys expected, actual: keys actual }
+      pure $ Failed $ "Unexpected parents " <> show parents
     Nothing, _
-      | remaining == 0 -> pure
-        $ foldM reconnect graph undo
-        == Just original
-        <?> "Undo did not restore the original graph"
+      | remaining == 0 -> do
+        let
+          restored = foldM reconnect graph undo == Just original
+        pure $ restored <?> "Undo did not restore the original graph"
     Nothing, Nothing -> pure $ Failed "No legal connections"
     Nothing, Just choices -> do
       edit@{ child, parent } <- elements choices

@@ -58,11 +58,10 @@ scale :: Number -> Offset -> Offset
 scale factor (Offset delta) = Offset { x: factor * delta.x, y: factor * delta.y }
 
 limit :: Distance -> Offset -> Offset
-limit (Pixels bound) delta =
+limit (Pixels bound) delta = do
   let
     Pixels length = distance delta
-  in
-    if length > bound then scale (bound / length) delta else delta
+  if length > bound then scale (bound / length) delta else delta
 
 offsetFrom :: Position -> Position -> Offset
 offsetFrom (Position start) (Position end) = Offset { x: end.x - start.x, y: end.y - start.y }
@@ -81,7 +80,7 @@ type NodeBounds =
   { marker :: Position, radius :: Number, label :: Rectangle, footprint :: Rectangle }
 
 nodeBounds :: Position -> Number -> Rectangle -> NodeBounds
-nodeBounds marker@(Position m) radius label@{ center: Position c } =
+nodeBounds marker@(Position m) radius label@{ center: Position c } = do
   let
     left = min (m.x - radius) (c.x - label.halfWidth)
     right = max (m.x + radius) (c.x + label.halfWidth)
@@ -92,68 +91,60 @@ nodeBounds marker@(Position m) radius label@{ center: Position c } =
       , halfWidth: (right - left) / 2.0
       , halfHeight: (bottom - top) / 2.0
       }
-  in
-    { marker, radius, label, footprint }
+  { marker, radius, label, footprint }
 
 -- Negative gaps mean the rectangles overlap on that axis
 axisGaps :: Rectangle -> Rectangle -> { x :: Number, y :: Number }
-axisGaps a b =
+axisGaps a b = do
   let
     Offset { x, y } = offsetFrom a.center b.center
-  in
-    { x: abs x - a.halfWidth - b.halfWidth, y: abs y - a.halfHeight - b.halfHeight }
+  { x: abs x - a.halfWidth - b.halfWidth, y: abs y - a.halfHeight - b.halfHeight }
 
 -- Branch placement needs the full clearance on at least one axis
 axisGap :: Rectangle -> Rectangle -> Number
-axisGap a b =
+axisGap a b = do
   let
     { x, y } = axisGaps a b
-  in
-    max x y
+  max x y
 
 -- Fading and hit testing also account for the diagonal distance between corners
 rectangleGap :: Rectangle -> Rectangle -> Number
-rectangleGap a b =
+rectangleGap a b = do
   let
     { x, y } = axisGaps a b
-  in
-    if x > 0.0 && y > 0.0 then sqrt (x * x + y * y) else max x y
+  if x > 0.0 && y > 0.0 then sqrt (x * x + y * y) else max x y
 
 -- Test the two box axes and the normal of the line segment
 intersects :: Number -> Segment -> Rectangle -> Boolean
-intersects padding { start: Position a, end: Position b } { center: Position p, halfWidth, halfHeight } =
+intersects padding { start: Position a, end: Position b } box = do
   let
+    { center: Position p, halfWidth, halfHeight } = box
     x = halfWidth + padding
     y = halfHeight + padding
-    dx = b.x - a.x
-    dy = b.y - a.y
-  in
-    (a.x <= p.x + x || b.x <= p.x + x)
-      && (a.x >= p.x - x || b.x >= p.x - x)
-      && (a.y <= p.y + y || b.y <= p.y + y)
-      && (a.y >= p.y - y || b.y >= p.y - y)
-      && abs ((p.y - a.y) * dx - (p.x - a.x) * dy) <= x * abs dy + y * abs dx
+    overlapsNormal dx dy = abs ((p.y - a.y) * dx - (p.x - a.x) * dy) <= x * abs dy + y * abs dx
+  (a.x <= p.x + x || b.x <= p.x + x)
+    && (a.x >= p.x - x || b.x >= p.x - x)
+    && (a.y <= p.y + y || b.y <= p.y + y)
+    && (a.y >= p.y - y || b.y >= p.y - y)
+    && overlapsNormal (b.x - a.x) (b.y - a.y)
 
 crosses :: Segment -> Segment -> Boolean
 crosses a b = opposite a b && opposite b a
   where
-  opposite edge other =
+  opposite edge other = do
     let
       Offset d = offsetFrom edge.start edge.end
-      side point =
+      side point = do
         let
           Offset p = offsetFrom edge.start point
-        in
-          d.x * p.y - d.y * p.x
-    in
-      side other.start * side other.end < 0.0
+        d.x * p.y - d.y * p.x
+    side other.start * side other.end < 0.0
 
 -- Nearly parallel connections can look like a single line
 narrowAngle :: Position -> Position -> Position -> Boolean
-narrowAngle origin a b =
+narrowAngle origin a b = do
   let
     Offset u = offsetFrom origin a
     Offset v = offsetFrom origin b
     tangentThreshold = 0.55
-  in
-    abs (u.x * v.y - u.y * v.x) < tangentThreshold * (u.x * v.x + u.y * v.y)
+  abs (u.x * v.y - u.y * v.x) < tangentThreshold * (u.x * v.x + u.y * v.y)

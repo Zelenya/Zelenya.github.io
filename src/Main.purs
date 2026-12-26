@@ -21,7 +21,7 @@ renderConnection :: Connection -> Tree
 renderConnection { child } = elem Line [ F.attr "data-child" (describe child).key ] []
 
 renderNode :: Node -> Tree
-renderNode node =
+renderNode node = do
   let
     info = describe node
     label = elem Span [ F.attr "textContent" info.label ] []
@@ -30,24 +30,22 @@ renderNode node =
       , elem Span [ F.class_ "label" ] ([ label ] <> caption)
       ]
     item kind = elem Li [ F.attr "id" info.key, F.class_ kind ]
-    linked kind url =
+    linked kind url = do
       let
         target = if node == Email then [] else [ F.attr "target" "_blank", F.attr "rel" "noopener" ]
-      in
-        item kind [ elem Anchor ([ F.attr "href" url ] <> target) (content []) ]
-  in
-    case info.kind of
-      CareRoot -> item "care"
-        [ elem Button
-            [ F.attr "type" "button"
-            , F.attr "aria-label" "Care — reset connections"
-            , F.attr "disabled" ""
-            ]
-            (content [])
-        ]
-      Contact -> item "contact" (content [])
-      Concept -> item (if info.mainParent == Just Care then "major" else "") (content [])
-      Project ComingSoon ->
-        item "project soon" (content [ elem Small [ F.attr "textContent" "Coming soon" ] [] ])
-      Project (Published url) -> linked "project" url
-      Link url -> linked "link" url
+      item kind [ elem Anchor ([ F.attr "href" url ] <> target) (content []) ]
+  case info.kind of
+    CareRoot -> item "care"
+      [ elem Button
+          [ F.attr "type" "button"
+          , F.attr "aria-label" "Care — reset connections"
+          , F.attr "disabled" ""
+          ]
+          (content [])
+      ]
+    Contact -> item "contact" (content [])
+    Concept -> item (if info.mainParent == Just Care then "major" else "") (content [])
+    Project ComingSoon ->
+      item "project soon" (content [ elem Small [ F.attr "textContent" "Coming soon" ] [] ])
+    Project (Published url) -> linked "project" url
+    Link url -> linked "link" url

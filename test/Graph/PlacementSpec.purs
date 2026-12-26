@@ -52,12 +52,11 @@ branchPlacement = do
     boxes = markers <> labels
     separated i box = all (\other -> axisGap box other >= 0.0) $ Array.drop (i + 1) boxes
     visible child = case parentOf original child >>= markerFor, markerFor child of
-      Just start, Just end ->
+      Just start, Just end -> do
         let
           misses box = not $ clips { start, end } box
-        in
-          all misses labels
-            && all (\box -> box.center == start || box.center == end || misses box) markers
+        all misses labels
+          && all (\box -> box.center == start || box.center == end || misses box) markers
       _, _ -> child == Care
     failure reason = Failed $ reason <> " at " <> show width <> " × " <> show height
     check

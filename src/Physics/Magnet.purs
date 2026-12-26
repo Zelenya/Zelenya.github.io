@@ -21,13 +21,12 @@ type Drag =
 
 -- Touching either the label or the marker counts as a hit
 distanceTo :: Located -> Position -> Distance
-distanceTo item point =
+distanceTo item point = do
   let
     Pixels toCenter = distance (offsetFrom item.marker.center point)
     toMarker = toCenter - item.marker.halfWidth
     toLabel = rectangleGap item.label { center: point, halfWidth: 0.0, halfHeight: 0.0 }
-  in
-    Pixels $ max 0.0 (min toMarker toLabel)
+  Pixels $ max 0.0 (min toMarker toLabel)
 
 selectTarget :: Drag -> Array Located -> Maybe { held :: Located, target :: Located }
 selectTarget drag items = do
@@ -41,18 +40,13 @@ selectTarget drag items = do
     markerPenalty = 6.0
     minimumIndirectScore = 4.0
     available item = Array.elem item.node drag.availableParents
-    blocked = Array.any
-      ( \item ->
-          item.node
-            /= drag.held
-            && not (available item)
-            && distanceTo item drag.pointer
-            == Pixels 0.0
-      )
-      items
+    blocksPointer item
+      | item.node == drag.held || available item = false
+      | otherwise = distanceTo item drag.pointer == Pixels 0.0
+    blocked = Array.any blocksPointer items
     candidate item
       | not (available item) = Nothing
-      | otherwise =
+      | otherwise = do
         let
           pointer@(Pixels pointerGap) = distanceTo item drag.pointer
           marker@(Pixels markerGap) = distanceTo item held.marker.center
@@ -67,8 +61,7 @@ selectTarget drag items = do
             | drag.travel < minimumTravel = Nothing
             | Pixels proximity > connectionRange = Nothing
             | otherwise = Just (max minimumIndirectScore proximity + carePenalty)
-        in
-          score <#> \value -> { item, score: value }
+        score <#> \value -> { item, score: value }
   best <- minimumBy (comparing _.score) (Array.mapMaybe candidate items)
   pure { held, target: best.item }
 
@@ -77,7 +70,7 @@ attractionRadius = Pixels 82.0
 
 -- A small pull near the perimeter, fading back to zero under the pointer
 attract :: { target :: Position, marker :: Position } -> Position
-attract { target, marker } =
+attract { target, marker } = do
   let
     Pixels radius = attractionRadius
     maximumGain = 0.45
@@ -85,5 +78,4 @@ attract { target, marker } =
     Pixels separation = distance vector
     t = clamp 0.0 1.0 (separation / radius)
     gain = maximumGain * (1.0 - t) * (1.0 - t)
-  in
-    translate marker (scale gain vector)
+  translate marker (scale gain vector)

@@ -45,15 +45,12 @@ availableParents connections child = Array.filter allowed (possibleParents child
 reconnect :: Connections -> Connection -> Maybe Connections
 reconnect connections@(Connections changes) edge@{ child, parent }
   | not (Array.elem parent (availableParents connections child)) = Nothing
-  | otherwise =
+  | otherwise = do
     let
       remaining = Array.filter (\c -> c.child /= child) changes
-    in
-      Just
-        $ Connections
-        $ if (describe child).mainParent == Just parent
-          then remaining
-          else Array.cons edge remaining
+    Just
+      $ Connections
+      $ if (describe child).mainParent == Just parent then remaining else Array.cons edge remaining
 
 data Direction = Previous | Next
 

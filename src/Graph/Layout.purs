@@ -7,7 +7,8 @@ module Graph.Layout
   , regionFor
   , branchSize
   , initialPositions
-  ) where
+  )
+  where
 
 import Prelude
 
@@ -35,32 +36,31 @@ inContactGroup :: Connections -> Node -> Boolean
 inContactGroup connections node = node == Jay || parentOf connections node == Just Jay
 
 contactRegion :: Number -> { greeting :: Number, bottom :: Number }
-contactRegion height =
+contactRegion height = do
   let
     contactShare = 0.13
     greetingShare = 0.36
     bottom = height * contactShare
-  in
-    { greeting: bottom * greetingShare, bottom }
+  { greeting: bottom * greetingShare, bottom }
 
 regionFor :: Canvas -> Connections -> Node -> LayoutRegion
-regionFor { viewport, width, height } connections node =
+regionFor { viewport, width, height } connections node = do
   let
     full = { viewport, width, top: 0.0, bottom: height }
     { greeting, bottom } = contactRegion height
-  in
-    case viewport of
-      Desktop -> full
-      Mobile | node == Jay -> full { bottom = bottom }
-      Mobile | inContactGroup connections node -> full { top = greeting, bottom = bottom }
-      Mobile -> full { top = bottom }
+  case viewport of
+    Desktop -> full
+    Mobile
+      | node == Jay -> full { bottom = bottom }
+    Mobile
+      | inContactGroup connections node -> full { top = greeting, bottom = bottom }
+    Mobile -> full { top = bottom }
 
 branchSize :: Connections -> Node -> Int
-branchSize connections =
+branchSize connections = do
   let
     paths = map (lineage connections) nodes
-  in
-    \node -> Array.length $ Array.filter (Array.elem node) paths
+  \node -> Array.length $ Array.filter (Array.elem node) paths
 
 type Variation =
   { order :: Array Node
@@ -102,51 +102,44 @@ variation { width, height, viewport } = do
       | otherwise = Radians secondSkew
     contact = case viewport of
       Mobile -> Position { x: width / 2.0, y: (contactRegion height).greeting }
-      Desktop ->
+      Desktop -> do
         let
           -- Use the corner opposite the branch that grows downwards
           Offset direction = unitVector axis
           side = if direction.y * direction.x > 0.0 then -1.0 else 1.0
-        in
-          Position { x: width * (0.5 + side * contactOffset), y: height * contactDepth }
-  pure
-    { order: map _.node $ Array.sortWith _.rank ranked
-    , axis
-    , handedness
-    , skew
-    , contact
-    }
+        Position { x: width * (0.5 + side * contactOffset), y: height * contactDepth }
+  pure { order: map _.node $ Array.sortWith _.rank ranked, axis, handedness, skew, contact }
 
 -- Start the largest branches opposite each other on the long axis
 initialPositions :: Seed -> Canvas -> Connections -> Array { node :: Node, marker :: Position }
-initialPositions seed canvas@{ width, height, viewport } connections =
+initialPositions seed canvas@{ width, height, viewport } connections = do
   let
     { order, axis, handedness, skew, contact } = evalState (variation canvas) seed
     subtreeSize = branchSize connections
     isDominantBranch node = subtreeSize node * 2 > Array.length nodes
-    children parent = Array.sortBy (flip $ comparing subtreeSize) $
-      Array.filter (\node -> parentOf connections node == Just parent) order
+    children parent = Array.sortBy (flip $ comparing subtreeSize)
+      $ Array.filter (\node -> parentOf connections node == Just parent) order
     horizontalReach = 0.17
     verticalReach = if viewport == Mobile then 0.115 else 0.18
     dominantReach = 0.45
     branchSpread fraction = fraction * 1.28 * pi
-    placeBranch node marker@(Position p) (Radians direction) =
+    placeBranch node marker@(Position p) (Radians direction) = do
       let
         branch = children node
         count = toNumber (Array.length branch)
         slot index = toNumber (index `mod` 2) + toNumber (index / 2) * 2.0 / count
-        around index _ =
+        around index _ = do
           let
             Radians offset = skew index
-          in
-            Radians $ direction + handedness * slot index * pi + offset
-        outward index _ = Radians $ direction + branchSpread (handedness * ((toNumber index + 0.5) / count - 0.5))
+          Radians $ direction + handedness * slot index * pi + offset
+        outward index _ =
+          Radians $ direction + branchSpread (handedness * ((toNumber index + 0.5) / count - 0.5))
         deviation (Radians angle) = abs (angle - direction)
         -- Give the largest subtree the most outward direction
         angles
           | isDominantBranch node = Array.mapWithIndex around branch
           | otherwise = Array.sortWith deviation $ Array.mapWithIndex outward branch
-        placeChild angle child =
+        placeChild angle child = do
           let
             Offset ray = unitVector angle
             reach = if isDominantBranch child then dominantReach else 1.0
@@ -154,10 +147,7 @@ initialPositions seed canvas@{ width, height, viewport } connections =
               { x: p.x + reach * width * horizontalReach * ray.x
               , y: p.y + reach * (height * verticalReach) * ray.y
               }
-          in
-            placeBranch child point angle
-      in
-        Array.cons { node, marker } $ Array.concat $ Array.zipWith placeChild angles branch
+          placeBranch child point angle
+      Array.cons { node, marker } $ Array.concat $ Array.zipWith placeChild angles branch
     center = Position { x: width / 2.0, y: height / 2.0 }
-  in
-    placeBranch Care center axis <> placeBranch Jay contact (Radians $ pi / 2.0)
+  placeBranch Care center axis <> placeBranch Jay contact (Radians $ pi / 2.0)

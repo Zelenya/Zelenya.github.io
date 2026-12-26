@@ -32,7 +32,5 @@ lineHitsBox = do
     line = { start, end }
     box = { center, halfWidth, halfHeight }
     expanded = { center, halfWidth: halfWidth + padding, halfHeight: halfHeight + padding }
-  pure
-    $ intersects padding line box
-    == clips line expanded
-    <?> show { start: a, end: b, center: c, halfWidth, halfHeight, padding }
+    agrees = intersects padding line box == clips line expanded
+  pure $ agrees <?> show { start: a, end: b, center: c, halfWidth, halfHeight, padding }

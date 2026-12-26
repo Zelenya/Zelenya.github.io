@@ -28,7 +28,7 @@ envelope age
 -- Check the whole path so a fast pointer can't skip a dot
 -- Keep the first direction so the ripple doesn't reverse at the center
 sweep :: Source -> Milliseconds -> Position -> Position -> Position -> Number -> Wave -> Wave
-sweep source now from to =
+sweep source now from to = do
   let
     path = offsetFrom from to
     Pixels travel = distance path
@@ -37,38 +37,34 @@ sweep source now from to =
       Drag -> { reach: 30.0, strength: 10.0 }
     minTravel = 0.75
     axis@(Offset direction) = scale (1.0 / max minTravel travel) path
-    encounter point range =
+    encounter point range = do
       let
         relative@(Offset delta) = offsetFrom from point
         ahead = delta.x * direction.x + delta.y * direction.y
         nearest = translate from (scale (min travel ahead) axis)
-      in
-        if ahead < 0.0 || distance (offsetFrom nearest point) > Pixels range
-        then Ready
-        else
-          let
-            side = addOffsets relative (scale (-ahead) axis)
-            Pixels gap = distance side
-            normal = addOffsets (scale 0.72 axis) (scale (1.0 / range) side)
-            Pixels magnitude = distance normal
-            amount = strength * (1.0 - 0.66 * smooth (min 1.0 (gap / range)))
-          in
-            Passing now (scale (amount / magnitude) normal)
-  in
-    if travel < minTravel
-    then \_ _ wave -> wave
-    else \point radius ->
-      let
-        range = reach + radius
-      in
-        case _ of
-          Ready -> encounter point range
-          wave@(Passing _ _) -> wave
-          -- A single sample can cross the entire dot after pausing outside it
-          Latched
-            | distance (offsetFrom from point) > Pixels (range + 20.0) -> encounter point range
-            | distance (offsetFrom to point) > Pixels (range + 20.0) -> Ready
-            | otherwise -> Latched
+      if ahead < 0.0 || distance (offsetFrom nearest point) > Pixels range
+      then Ready
+      else do
+        let
+          side = addOffsets relative (scale (-ahead) axis)
+          Pixels gap = distance side
+          normal = addOffsets (scale 0.72 axis) (scale (1.0 / range) side)
+          Pixels magnitude = distance normal
+          amount = strength * (1.0 - 0.66 * smooth (min 1.0 (gap / range)))
+        Passing now (scale (amount / magnitude) normal)
+  if travel < minTravel
+  then \_ _ wave -> wave
+  else \point radius -> do
+    let
+      range = reach + radius
+    case _ of
+      Ready -> encounter point range
+      wave@(Passing _ _) -> wave
+      -- A single sample can cross the entire dot after pausing outside it
+      Latched
+        | distance (offsetFrom from point) > Pixels (range + 20.0) -> encounter point range
+        | distance (offsetFrom to point) > Pixels (range + 20.0) -> Ready
+        | otherwise -> Latched
 
 active :: Wave -> Boolean
 active = case _ of
@@ -85,24 +81,22 @@ advance (Milliseconds now) = case _ of
 ring :: Milliseconds -> Wave -> Maybe Ring
 ring (Milliseconds now) = case _ of
   Passing (Milliseconds began) _
-    | now - began < 335.0 ->
+    | now - began < 335.0 -> do
       let
         age = now - began
         f = age / 335.0
         u = 1.0 - f
-      in
-        Just
-          { inset: -(3.0 + 16.0 * (1.0 - u * u))
-          , opacity: 0.76 * min 1.0 (f * 5.0) * pow u 1.3
-          , scale: 1.0 + 0.15 * envelope age
-          }
+      Just
+        { inset: -(3.0 + 16.0 * (1.0 - u * u))
+        , opacity: 0.76 * min 1.0 (f * 5.0) * pow u 1.3
+        , scale: 1.0 + 0.15 * envelope age
+        }
   Passing _ _ -> Nothing
   Ready -> Nothing
   Latched -> Nothing
 
 displacement :: Milliseconds -> Milliseconds -> Offset -> { marker :: Offset, label :: Offset }
-displacement (Milliseconds now) (Milliseconds began) vector =
+displacement (Milliseconds now) (Milliseconds began) vector = do
   let
     age = now - began
-  in
-    { marker: scale (envelope age) vector, label: scale (0.55 * envelope (age - 45.0)) vector }
+  { marker: scale (envelope age) vector, label: scale (0.55 * envelope (age - 45.0)) vector }

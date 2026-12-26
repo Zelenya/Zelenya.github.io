@@ -67,40 +67,37 @@ initialParentInfluence = 0.16
 parentInfluence :: MotionSettings -> Distance -> Number
 parentInfluence { parentReach: Pixels reach } (Pixels travel)
   | travel <= 0.0 = initialParentInfluence
-  | otherwise =
+  | otherwise = do
     let
       e = exp (-2.0 * travel / reach)
-    in
-      initialParentInfluence * reach * (1.0 - e) / ((1.0 + e) * travel)
+    initialParentInfluence * reach * (1.0 - e) / ((1.0 + e) * travel)
 
 branchForces ::
   MotionSettings ->
   Distance ->
   { shortening :: Number, repulsion :: Number, distanceMin :: Distance, distanceMax :: Distance }
-branchForces { fullSwingDistance: Pixels scale, repulsion } (Pixels travel) =
+branchForces { fullSwingDistance: Pixels scale, repulsion } (Pixels travel) = do
   let
     activity = min 1.0 (travel / scale)
-  in
-    { shortening: 0.18 * activity
-    , repulsion: -repulsion * activity * activity
-    , distanceMin: Pixels 36.0
-    , distanceMax: Pixels 132.0
-    }
+  { shortening: 0.18 * activity
+  , repulsion: -repulsion * activity * activity
+  , distanceMin: Pixels 36.0
+  , distanceMax: Pixels 132.0
+  }
 
 -- A stretched link pulls, a shortening one lets the parent pass
 linkStrength :: { restLength :: Distance, currentLength :: Distance } -> Number
-linkStrength { restLength: Pixels rest, currentLength: Pixels current } =
+linkStrength { restLength: Pixels rest, currentLength: Pixels current } = do
   let
     compression = 0.055
     tension = 1.85
-  in
-    if current < rest then compression * current / rest else tension
+  if current < rest then compression * current / rest else tension
 
 separation :: { padding :: Distance, maxPush :: Number, multiplier :: Number }
 separation = { padding: Pixels 8.0, maxPush: 0.45, multiplier: 3.4 }
 
 spring :: Milliseconds -> Relation -> { retention :: Number, strength :: Number }
-spring (Milliseconds elapsed) role =
+spring (Milliseconds elapsed) role = do
   let
     baseRate = 0.032
     delayPerStep = 0.22
@@ -118,21 +115,19 @@ spring (Milliseconds elapsed) role =
       Independent -> softStrength
       Held -> activeStrength
       Descendant _ -> activeStrength
-  in
-    { retention, strength: strength * rate * elapsed * (1.0 - retention) }
+  { retention, strength: strength * rate * elapsed * (1.0 - retention) }
 
 settlingDuration :: Distance -> Milliseconds
-settlingDuration (Pixels travel) =
+settlingDuration (Pixels travel) = do
   let
     shortest = 435.0
     longest = 1120.0
     base = 360.0
     scale = 24.0
-  in
-    Milliseconds $ clamp shortest longest (base + scale * sqrt travel)
+  Milliseconds $ clamp shortest longest (base + scale * sqrt travel)
 
 returnFactor :: Relation -> Progress -> Number
-returnFactor role (Progress progress) =
+returnFactor role (Progress progress) = do
   let
     delayPerLevel = 0.035
     maxDelay = 0.08
@@ -143,5 +138,4 @@ returnFactor role (Progress progress) =
       Independent -> 0.0
     t = clamp 0.0 1.0 ((progress - delay) / (1.0 - delay))
     u = 1.0 - t
-  in
-    u * u * u * (1.0 + 3.0 * t)
+  u * u * u * (1.0 + 3.0 * t)

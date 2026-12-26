@@ -12,10 +12,12 @@ import Effect (Effect)
 import Effect.Ref as Ref
 import Effect.Uncurried (EffectFn3, runEffectFn3)
 import Graph.Connections (Connections, availableParents, original, parentOf)
-import Graph.Geometry (NodeBounds, Offset(..), Position(..), distance, offsetFrom, translate, zeroOffset)
+import Graph.Geometry
+  (NodeBounds, Offset(..), Position(..), distance, offsetFrom, translate, zeroOffset)
 import Graph.Geometry as Geometry
 import Graph.Layout (Canvas, Measured, Viewport)
 import Graph.Model (Connection, Node(..), connectionKind, describe, mainConnections, nodes)
+import Graph.Navigation (FocusMove(..), nearest)
 import Graph.Placement (LayoutMode(..))
 import Hylograph.HATS.Stage (drawAttribute)
 import Physics.Composition (arrange)
@@ -35,6 +37,7 @@ import Web.DOM.Element (DOMRect, Element)
 import Web.DOM.Element as Element
 import Web.DOM.Node as DOM
 import Web.DOM.ParentNode (QuerySelector(..), querySelector)
+import Web.HTML.HTMLElement as HTMLElement
 
 type LayoutSnapshot = { canvas :: Canvas, bounds :: Array Measured }
 
@@ -44,6 +47,7 @@ type View =
   , originalLayout :: Maybe LayoutSnapshot
   , connections :: Connections
   , origin :: Position
+  , moveFocus :: Node -> FocusMove -> Effect Unit
   , keyboardFocus :: Effect (Maybe Node)
   , announce :: String -> Effect Unit
   , rest :: Effect Unit
@@ -64,18 +68,17 @@ find :: Element -> String -> MaybeT Effect Element
 find parent selector = MaybeT $ querySelector (QuerySelector selector) (Element.toParentNode parent)
 
 boundsFor :: { canvas :: DOMRect, marker :: DOMRect, label :: DOMRect } -> NodeBounds
-boundsFor { canvas, marker, label } =
+boundsFor { canvas, marker, label } = do
   let
     center rect = Position
       { x: (rect.left + rect.right) / 2.0 - canvas.left
       , y: (rect.top + rect.bottom) / 2.0 - canvas.top
       }
-  in
-    Geometry.nodeBounds (center marker) (marker.width / 2.0)
-      { center: center label
-      , halfWidth: label.width / 2.0 + labelPadding
-      , halfHeight: label.height / 2.0 + labelPadding
-      }
+  Geometry.nodeBounds (center marker) (marker.width / 2.0)
+    { center: center label
+    , halfWidth: label.width / 2.0 + labelPadding
+    , halfHeight: label.height / 2.0 + labelPadding
+    }
 
 setVisibility :: Element -> Visibility -> Effect Unit
 setVisibility element visibility = do
@@ -88,7 +91,12 @@ setVisibility element visibility = do
   runEffectFn3 setStylePropertyImpl element "--visibility" (if level == 1.0 then "" else show level)
 
 type NodeElement =
-  { node :: Node, item :: Element, bounds :: NodeBounds, drawn :: Ref.Ref Placement }
+  { node :: Node
+  , item :: Element
+  , native :: Maybe Element
+  , bounds :: NodeBounds
+  , drawn :: Ref.Ref Placement
+  }
 
 atRest :: Node -> Placement
 atRest node =
@@ -114,8 +122,8 @@ renderNode { item, drawn } next@{ nodeOffset, labelOffset, layer, visibility } =
     let
       Offset shift = labelOffset
     style "--label-adjustment"
-      $
-        if labelOffset == zeroOffset then ""
+      $ if labelOffset == zeroOffset
+        then ""
         else "translate(" <> px shift.x <> ", " <> px shift.y <> ")"
   when (previous.layer /= layer) $ style "--layer" (if layer == 0 then "" else show layer)
   when (previous.visibility /= visibility) do
@@ -138,17 +146,21 @@ measureNode canvas area cachedBounds node = do
       label <- find item ".label" >>= lift <<< Element.getBoundingClientRect
       pure $ boundsFor { canvas: area, marker, label }
   drawn <- lift $ Ref.new (atRest node)
-  pure { node, item, bounds, drawn }
+  native <- lift $ runMaybeT $ find item "a, button"
+  pure { node, item, native, bounds, drawn }
+
+controlFor :: NodeElement -> Element
+controlFor entry = fromMaybe entry.item entry.native
 
 findNodeElement :: Array NodeElement -> Node -> Maybe NodeElement
 findNodeElement nodeElements node = Array.find (\entry -> entry.node == node) nodeElements
 
-prepareConnection
-  :: Element
-  -> Viewport
-  -> Array NodeElement
-  -> Connection
-  -> MaybeT Effect (Maybe Connection -> Effect Unit)
+prepareConnection ::
+  Element ->
+  Viewport ->
+  Array NodeElement ->
+  Connection ->
+  MaybeT Effect (Maybe Connection -> Effect Unit)
 prepareConnection svg viewport nodeElements connection@{ child, parent } = do
   source <- MaybeT $ pure $ findNodeElement nodeElements parent
   target <- MaybeT $ pure $ findNodeElement nodeElements child
@@ -200,43 +212,44 @@ positionNode { item, bounds } = do
   set "--label-y" labelOffset.y
 
 canReuseLayout :: Canvas -> Canvas -> Boolean
-canReuseLayout before after =
+canReuseLayout before after = do
   let
     resizeTolerance = 0.15
     close a b = abs (b / a - 1.0) < resizeTolerance
-  in
-    before.viewport == after.viewport && close before.width after.width && close before.height after.height
+    sameViewport = before.viewport == after.viewport
+  sameViewport && close before.width after.width && close before.height after.height
 
 scaleNode :: Canvas -> Canvas -> Measured -> NodeElement -> Measured
-scaleNode before after old { node, bounds } =
+scaleNode before after old { node, bounds } = do
   let
     Position p = old.bounds.marker
-    point = Position { x: p.x * (after.width / before.width), y: p.y * (after.height / before.height) }
+    point =
+      Position { x: p.x * (after.width / before.width), y: p.y * (after.height / before.height) }
     labelOffset = offsetFrom old.bounds.marker old.bounds.label.center
     label = bounds.label { center = translate point labelOffset }
-  in
-    { node, bounds: Geometry.nodeBounds point bounds.radius label }
+  { node, bounds: Geometry.nodeBounds point bounds.radius label }
 
-selectBaseLayout
-  :: Canvas
-  -> { previousLayout :: Maybe LayoutSnapshot
-     , savedLayout :: Maybe LayoutSnapshot
-     , rearranged :: Boolean
-     , sameConnections :: Boolean
-     }
-  -> Maybe LayoutSnapshot
+selectBaseLayout ::
+  Canvas ->
+  { previousLayout :: Maybe LayoutSnapshot
+  , savedLayout :: Maybe LayoutSnapshot
+  , rearranged :: Boolean
+  , sameConnections :: Boolean
+  } ->
+  Maybe LayoutSnapshot
 selectBaseLayout canvas { previousLayout, savedLayout, rearranged, sameConnections }
   | rearranged = previousLayout
   | not sameConnections = savedLayout
   | otherwise = case savedLayout of
-      Just layout | layout.canvas == canvas -> savedLayout
-      _ -> previousLayout
+    Just layout
+      | layout.canvas == canvas -> savedLayout
+    _ -> previousLayout
 
-createView
-  :: Element
-  -> { viewport :: Viewport, reduced :: Boolean, seed :: Seed, prior :: Maybe View }
-  -> Connections
-  -> Effect (Maybe View)
+createView ::
+  Element ->
+  { viewport :: Viewport, reduced :: Boolean, seed :: Seed, prior :: Maybe View } ->
+  Connections ->
+  Effect (Maybe View)
 createView canvas { viewport, reduced, seed, prior } connections = runMaybeT do
   lift $ setClass canvas "interactive" true
   area@{ width, height } <- lift $ Element.getBoundingClientRect canvas
@@ -248,26 +261,33 @@ createView canvas { viewport, reduced, seed, prior } connections = runMaybeT do
     environment = { viewport, width, height, reduced, gutter: area.left }
     connected edge = edge { parent = fromMaybe edge.parent (parentOf connections edge.child) }
     previousLayout = _.layout <$> prior
-    cachedBounds = previousLayout >>= \layout -> if layout.canvas == size then Just layout.bounds else Nothing
+    cachedBounds = previousLayout >>= \layout ->
+      if layout.canvas == size then Just layout.bounds else Nothing
     rearranged = connections /= original
     sameConnections = maybe false (\view -> view.connections == connections) prior
     -- Care restores the layout visible just before the first edit
     savedLayout = case prior of
-      Just view | rearranged && view.connections == original -> previousLayout
+      Just view
+        | rearranged && view.connections == original -> previousLayout
       _ -> prior >>= _.originalLayout
     baseLayout = selectBaseLayout size { previousLayout, savedLayout, rearranged, sameConnections }
   measured <- for nodes (measureNode canvas area cachedBounds)
   nodeBounds <- lift case baseLayout of
-    Just layout | layout.canvas == size && (not rearranged || sameConnections) -> pure layout.bounds
-    Just layout | layout.canvas == size -> arrange Rebalance seed size connections layout.bounds
-    Just layout | canReuseLayout layout.canvas size ->
-      arrange Rebalance seed size connections (Array.zipWith (scaleNode layout.canvas size) layout.bounds measured)
+    Just layout
+      | layout.canvas == size && (not rearranged || sameConnections) -> pure layout.bounds
+    Just layout
+      | layout.canvas == size -> arrange Rebalance seed size connections layout.bounds
+    Just layout
+      | canReuseLayout layout.canvas size -> arrange Rebalance seed size connections
+        (Array.zipWith (scaleNode layout.canvas size) layout.bounds measured)
     _ -> arrange Fresh seed size connections $ measured <#> \{ node, bounds } -> { node, bounds }
   let
     layout = { canvas: size, bounds: nodeBounds }
     originalLayout = case savedLayout of
-      Just saved | saved.canvas.viewport == viewport -> savedLayout
-      _ | not rearranged -> Just layout
+      Just saved
+        | saved.canvas.viewport == viewport -> savedLayout
+      _
+        | not rearranged -> Just layout
       _ -> Nothing
     homes = Array.zipWith (\entry home -> entry { bounds = home.bounds }) measured nodeBounds
   lines <- for mainConnections (prepareConnection svg viewport homes <<< connected)
@@ -276,25 +296,36 @@ createView canvas { viewport, reduced, seed, prior } connections = runMaybeT do
     for_ homes positionNode
     setClass canvas "rearranged" rearranged
     Element.removeAttribute "disabled" resetButton
-    for_ homes \{ node, item } -> do
+    for_ homes \entry@{ node, item, native } -> do
       let
+        control = controlFor entry
         options = availableParents connections node
-        parent = parentOf connections node
-      link <- runMaybeT $ find item "a"
-      let
-        control = fromMaybe item link
-        name = fromMaybe "" (map (\n -> (describe n).label) parent)
-      if Array.null options then do
-        Element.removeAttribute "tabindex" item
-        Element.removeAttribute "aria-keyshortcuts" control
+        name = maybe "" (\n -> (describe n).label) (parentOf connections node)
+        navigation = "ArrowLeft ArrowRight ArrowUp ArrowDown Home"
+      -- Allow arrow focus on static nodes without adding them to the Tab order.
+      unless (isJust native)
+        $ Element.setAttribute "tabindex" (if Array.null options then "-1" else "0") item
+      if Array.null options
+      then do
+        Element.setAttribute "aria-keyshortcuts" navigation control
         Element.removeAttribute "aria-description" control
       else do
-        unless (isJust link) $ Element.setAttribute "tabindex" "0" item
-        Element.setAttribute "aria-keyshortcuts" "Shift+ArrowLeft Shift+ArrowRight" control
-        Element.setAttribute "aria-description"
-          ("Connected to " <> name <> ". Shift and left or right arrow to reconnect.")
+        Element.setAttribute "aria-keyshortcuts" (navigation <> " Shift+ArrowLeft Shift+ArrowRight")
           control
+        Element.setAttribute "aria-description"
+          ("Connected to " <> name <> ". Shift and left or right arrow to reconnect.") control
   let
+    moveFocus node direction = do
+      target <- case direction of
+        Home -> pure (Just Care)
+        Towards arrow -> do
+          markers <- for homes \entry -> do
+            pose <- Ref.read entry.drawn
+            pure { node: entry.node, marker: translate entry.bounds.marker pose.nodeOffset }
+          pure (nearest arrow node markers)
+      let
+        control = controlFor <$> (target >>= findNodeElement homes)
+      for_ (control >>= HTMLElement.fromElement) HTMLElement.focus
     keyboardFocus = runMaybeT do
       item <- find canvas "li:focus-visible, li:has(:focus-visible)"
       key <- lift $ Element.id item
@@ -331,6 +362,7 @@ createView canvas { viewport, reduced, seed, prior } connections = runMaybeT do
     , layout
     , originalLayout
     , connections
+    , moveFocus
     , keyboardFocus
     , origin
     , announce

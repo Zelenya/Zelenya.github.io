@@ -56,8 +56,7 @@ data Kind = CareRoot | Concept | Project ProjectStatus | Link String | Contact
 
 data ProjectStatus = Published String | ComingSoon
 
-type Details =
-  { key :: String, label :: String, kind :: Kind, mainParent :: Maybe Node }
+type Details = { key :: String, label :: String, kind :: Kind, mainParent :: Maybe Node }
 
 nodes :: Array Node
 nodes =
