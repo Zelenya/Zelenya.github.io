@@ -30,6 +30,7 @@ shouldRetry tried = case _ of
   Clear -> false
   Underfilled -> tried < preferredAttempts
   Crossing -> tried < preferredAttempts
+  Ambiguous -> tried < preferredAttempts
   Obscured -> tried < maximumAttempts
   NoRoom -> tried < maximumAttempts
   where

@@ -323,6 +323,15 @@ li[tabindex], a, .care button { scroll-margin-block: 68px; }
 .rearranged .care button { cursor: pointer; }
 .rearranged .care button:hover .mark { outline: 2px solid var(--cream); outline-offset: 6px; }
 
+/* Keep the receiving marker visible while the branch settles around it */
+.moving .landing .mark {
+  outline: 2px dashed var(--cream);
+  outline-offset: 6px;
+  opacity: 1;
+}
+.moving .landing .label { opacity: 1; color: var(--cream); }
+.moving li.landing { z-index: 5; }
+
 .announcement {
   position: absolute;
   width: 1px;

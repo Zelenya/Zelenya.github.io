@@ -1,4 +1,4 @@
-module Browser.View (View, LayoutSnapshot, createView, setClass) where
+module Browser.View (View, Drawing, LayoutSnapshot, createView, setClass) where
 
 import Prelude
 
@@ -41,11 +41,13 @@ import Web.HTML.HTMLElement as HTMLElement
 
 type LayoutSnapshot = { canvas :: Canvas, bounds :: Array Measured }
 
+type Drawing =
+  { layout :: LayoutSnapshot, originalLayout :: LayoutSnapshot, connections :: Connections }
+
 type View =
   { environment :: Environment
-  , layout :: LayoutSnapshot
-  , originalLayout :: Maybe LayoutSnapshot
-  , connections :: Connections
+  , drawing :: Drawing
+  , rearranged :: Boolean
   , origin :: Position
   , moveFocus :: Node -> FocusMove -> Effect Unit
   , keyboardFocus :: Effect (Maybe Node)
@@ -229,28 +231,12 @@ scaleNode before after old { node, bounds } = do
     label = bounds.label { center = translate point labelOffset }
   { node, bounds: Geometry.nodeBounds point bounds.radius label }
 
-selectBaseLayout ::
-  Canvas ->
-  { previousLayout :: Maybe LayoutSnapshot
-  , savedLayout :: Maybe LayoutSnapshot
-  , rearranged :: Boolean
-  , sameConnections :: Boolean
-  } ->
-  Maybe LayoutSnapshot
-selectBaseLayout canvas { previousLayout, savedLayout, rearranged, sameConnections }
-  | rearranged = previousLayout
-  | not sameConnections = savedLayout
-  | otherwise = case savedLayout of
-    Just layout
-      | layout.canvas == canvas -> savedLayout
-    _ -> previousLayout
-
 createView ::
   Element ->
-  { viewport :: Viewport, reduced :: Boolean, seed :: Seed, prior :: Maybe View } ->
-  Connections ->
+  { viewport :: Viewport, reduced :: Boolean, seed :: Seed, previousGraph :: Maybe Connections } ->
+  Maybe Drawing ->
   Effect (Maybe View)
-createView canvas { viewport, reduced, seed, prior } connections = runMaybeT do
+createView canvas { viewport, reduced, seed, previousGraph } requested = runMaybeT do
   lift $ setClass canvas "interactive" true
   area@{ width, height } <- lift $ Element.getBoundingClientRect canvas
   svg <- find canvas "svg"
@@ -260,35 +246,30 @@ createView canvas { viewport, reduced, seed, prior } connections = runMaybeT do
     size = { viewport, width, height }
     environment = { viewport, width, height, reduced, gutter: area.left }
     connected edge = edge { parent = fromMaybe edge.parent (parentOf connections edge.child) }
-    previousLayout = _.layout <$> prior
-    cachedBounds = previousLayout >>= \layout ->
-      if layout.canvas == size then Just layout.bounds else Nothing
-    rearranged = connections /= original
-    sameConnections = maybe false (\view -> view.connections == connections) prior
-    -- Care restores the layout visible just before the first edit
-    savedLayout = case prior of
-      Just view
-        | rearranged && view.connections == original -> previousLayout
-      _ -> prior >>= _.originalLayout
-    baseLayout = selectBaseLayout size { previousLayout, savedLayout, rearranged, sameConnections }
+    connections = maybe original _.connections requested
+    cachedBounds = requested >>= \drawing ->
+      if drawing.layout.canvas == size then Just drawing.layout.bounds else Nothing
   measured <- for nodes (measureNode canvas area cachedBounds)
-  nodeBounds <- lift case baseLayout of
-    Just layout
-      | layout.canvas == size && (not rearranged || sameConnections) -> pure layout.bounds
-    Just layout
-      | layout.canvas == size -> arrange Rebalance seed size connections layout.bounds
-    Just layout
-      | canReuseLayout layout.canvas size -> arrange Rebalance seed size connections
-        (Array.zipWith (scaleNode layout.canvas size) layout.bounds measured)
-    _ -> arrange Fresh seed size connections $ measured <#> \{ node, bounds } -> { node, bounds }
+  let
+    measurements = measured <#> \{ node, bounds } -> { node, bounds }
+    -- Reuse the resting layout when only the connections changed
+    fit graph = case _ of
+      Just layout
+        | layout.canvas == size -> pure layout.bounds
+      Just layout
+        | canReuseLayout layout.canvas size -> arrange Rebalance seed size graph
+          (Array.zipWith (scaleNode layout.canvas size) layout.bounds measured)
+      _ -> arrange Fresh seed size graph measurements
+  nodeBounds <- lift $ fit connections (_.layout <$> requested)
+  originalBounds <- lift case requested of
+    Nothing -> pure nodeBounds
+    Just drawing
+      | drawing.layout == drawing.originalLayout && connections == original -> pure nodeBounds
+    Just drawing -> fit original (Just drawing.originalLayout)
   let
     layout = { canvas: size, bounds: nodeBounds }
-    originalLayout = case savedLayout of
-      Just saved
-        | saved.canvas.viewport == viewport -> savedLayout
-      _
-        | not rearranged -> Just layout
-      _ -> Nothing
+    originalLayout = { canvas: size, bounds: originalBounds }
+    rearranged = connections /= original || nodeBounds /= originalBounds
     homes = Array.zipWith (\entry home -> entry { bounds = home.bounds }) measured nodeBounds
   lines <- for mainConnections (prepareConnection svg viewport homes <<< connected)
   destination <- lift $ Ref.new Nothing
@@ -302,7 +283,7 @@ createView canvas { viewport, reduced, seed, prior } connections = runMaybeT do
         options = availableParents connections node
         name = maybe "" (\n -> (describe n).label) (parentOf connections node)
         navigation = "ArrowLeft ArrowRight ArrowUp ArrowDown Home"
-      -- Allow arrow focus on static nodes without adding them to the Tab order.
+      -- Allow arrow focus on static nodes without adding them to the Tab order
       unless (isJust native)
         $ Element.setAttribute "tabindex" (if Array.null options then "-1" else "0") item
       if Array.null options
@@ -332,9 +313,17 @@ createView canvas { viewport, reduced, seed, prior } connections = runMaybeT do
       MaybeT $ pure $ Array.find (\node -> (describe node).key == key) nodes
     origin = Position { x: area.left, y: area.top }
     announce = flip DOM.setTextContent (Element.toNode status)
-    beginReturn = setClass canvas "moving" true
+    clearLanding = for_ homes \{ item } -> setClass item "landing" false
+    beginReturn = do
+      setClass canvas "moving" true
+      for_ nodes \node -> do
+        let
+          parent = parentOf connections node
+        when (parent /= parentOf (fromMaybe original previousGraph) node)
+          $ for_ (parent >>= findNodeElement homes) \target -> setClass target.item "landing" true
     hold node options = do
-      beginReturn
+      clearLanding
+      setClass canvas "moving" true
       for_ homes \entry -> do
         setClass entry.item "held" (entry.node == node)
         setClass entry.item "available" (Array.elem entry.node options)
@@ -354,14 +343,14 @@ createView canvas { viewport, reduced, seed, prior } connections = runMaybeT do
       for_ (Array.zipWith renderNode homes placements) identity
       for_ lines \draw -> draw preview
     rest = do
+      clearLanding
       release
       setClass canvas "moving" false
       render Nothing (map atRest nodes)
   pure
     { environment
-    , layout
-    , originalLayout
-    , connections
+    , drawing: { layout, originalLayout, connections }
+    , rearranged
     , moveFocus
     , keyboardFocus
     , origin

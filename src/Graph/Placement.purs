@@ -3,6 +3,7 @@ module Graph.Placement
   , LayoutIssue(..)
   , LayoutResult
   , placeGraph
+  , moveBranch
   , betterLayout
   )
   where
@@ -13,8 +14,8 @@ import Data.Array as Array
 import Data.Foldable (any, foldl)
 import Data.Int (toNumber)
 import Data.Maybe (Maybe(..), fromMaybe)
-import Data.Number (abs, atan2, pi)
-import Graph.Connections (Connections, parentOf)
+import Data.Number (abs, atan2, pi, sqrt)
+import Graph.Connections (Connections, lineage, parentOf)
 import Graph.Geometry
   ( Distance(..)
   , NodeBounds
@@ -57,16 +58,15 @@ data LayoutMode = Fresh | Rebalance
   derive (Eq)
 
 -- Start at the existing bearing so branches avoid a shared grid
-candidateDirections :: Offset -> Array Offset
-candidateDirections (Offset { x, y }) = do
+candidateDirections :: Int -> Offset -> Array Offset
+candidateDirections directionCount (Offset { x, y }) = do
   let
-    directionCount = 24
     initial = atan2 y x
     ray i = unitVector $ Radians $ initial + toNumber i * 2.0 * pi / toNumber directionCount
   map ray (Array.range 0 (directionCount - 1))
 
 -- Constructor order sets severity, then the issue count breaks ties
-data LayoutIssue = Clear | Underfilled | Crossing | Obscured | NoRoom
+data LayoutIssue = Clear | Underfilled | Crossing | Ambiguous | Obscured | NoRoom
   derive (Eq, Ord)
 
 type PlacementState =
@@ -82,9 +82,13 @@ type LayoutResult = { worst :: LayoutIssue, issues :: Int, layout :: Array Measu
 betterLayout :: LayoutResult -> LayoutResult -> LayoutResult
 betterLayout a b = if (compare a.worst b.worst <> compare a.issues b.issues) == GT then b else a
 
+data Search = Standard | Local | Detailed
+  derive (Eq)
+
 type PlacementRules =
   { fromCare :: Boolean
   , mode :: LayoutMode
+  , search :: Search
   , region :: LayoutRegion
   , spacing :: Number
   , clearance :: Number
@@ -92,35 +96,52 @@ type PlacementRules =
 
 type Candidate = { marker :: Position, label :: Rectangle, issue :: LayoutIssue, cost :: Number }
 
-labelOffsets :: Node -> NodeBounds -> { above :: Offset, all :: Array Offset }
-labelOffsets node bounds = do
+labelOffsets :: Search -> Node -> NodeBounds -> { above :: Offset, all :: Array Offset }
+labelOffsets search node bounds = do
   let
-    labelGap = 10.0
+    labelGap = if search == Detailed then 7.0 else 10.0
     diagonalLabelShift = if node == Care then 1.0 else 0.65
     gap = bounds.radius + labelGap
     right = Offset { x: gap + bounds.label.halfWidth, y: 0.0 }
     above = Offset { x: 0.0, y: -(gap + bounds.label.halfHeight) }
     sides = [ above, scale (-1.0) above, scale (-1.0) right, right ]
-    diagonals = [ -1.0, 1.0 ] >>= \x -> [ -1.0, 1.0 ] <#> \y -> Offset
-      { x: x * diagonalLabelShift * bounds.label.halfWidth, y: y * (gap + bounds.label.halfHeight) }
-  { above, all: sides <> diagonals }
+    diagonals shift = [ -1.0, 1.0 ] >>= \x -> [ -1.0, 1.0 ] <#> \y ->
+      Offset { x: x * shift * bounds.label.halfWidth, y: y * (gap + bounds.label.halfHeight) }
+    extra = if search == Detailed then diagonals 1.0 <> diagonals 0.33 else []
+  { above, all: sides <> diagonals diagonalLabelShift <> extra }
 
 connectionLengthPenalty :: PlacementRules -> Array Position -> Number -> Number
-connectionLengthPenalty { fromCare, spacing, region } children radius = do
+connectionLengthPenalty { fromCare, spacing, region, search } children radius = do
   let
     shortest = spacing * if fromCare then 0.75 else 0.52
-    longest = spacing * if Array.null children && region.viewport == Desktop then 1.0 else 1.28
+    longest
+      | search /= Standard = spacing * 0.95
+      | Array.null children && region.viewport == Desktop = spacing
+      | otherwise = spacing * 1.28
   3.0 * abs (radius - clamp shortest longest radius)
 
 placeNode ::
   PlacementRules -> PlacementState -> Array Position -> Maybe Position -> Measured -> Candidate
 placeNode rules placement children parent { node, bounds } = do
   let
-    { mode, region, spacing, clearance } = rules
+    { mode, region, spacing, clearance, search } = rules
     { boxes, lines } = placement
-    offsets = labelOffsets node bounds
+    offsets = labelOffsets search node bounds
     marker = markerBox node bounds
-    obstacles = Array.filter (\box -> Just box.center /= parent) boxes
+    -- Keep the full hit area for taps while letting lines pass near the visible marker
+    lineObstacle { marker: center, radius } =
+      { center, halfWidth: radius + 3.0, halfHeight: radius + 3.0 }
+    obstacles
+      | search == Standard = Array.filter (\box -> Just box.center /= parent) boxes
+      | otherwise = map (_.bounds >>> _.label) placement.placed
+    visibleMarker = lineObstacle bounds
+    fixedMarkers
+      | search == Standard = []
+      | otherwise = Array.filter (\box -> Just box.center /= parent)
+        (map (lineObstacle <<< _.bounds) placement.placed)
+    hub = _.bounds.marker <$> Array.find (\item -> item.node == Care) placement.placed
+    wasPrimary =
+      (search /= Standard) && not rules.fromCare && ((describe node).mainParent == Just Care)
     preferred = clearance * 2.5
     clearanceAround box = foldl (\d other -> min d (axisGap box other)) preferred boxes
     -- Reuse the label's padding when rebalancing
@@ -145,10 +166,15 @@ placeNode rules placement children parent { node, bounds } = do
         then best
         else do
           let
-            issue = if blocked label then Obscured else markerIssue
+            labelGap = if region.viewport == Desktop then 10.0 else 5.0
+            tight =
+              (search /= Standard) && Array.any (\box -> axisGap label box < labelGap) obstacles
+            covers = blocked label
+            issue = if covers then Obscured else markerIssue
             cost
+              | search == Detailed && covers = baseline + spacing * 12.0
               | Array.any hidesChild children = baseline + spacing
-              | otherwise = labelCost baseline offset room
+              | otherwise = labelCost baseline offset room + if tight then spacing else 0.0
           if better best issue cost then { marker: point, label, issue, cost } else best
     neighbour { start, end }
       | Just start == parent = Just end
@@ -168,19 +194,44 @@ placeNode rules placement children parent { node, bounds } = do
         edge = parent <#> \startPoint -> { start: startPoint, end: point }
         hitsNode line = Array.any (hits line) obstacles
         crossesLine line = Array.any (crosses line) lines
-      if room < clearance
+        hitsMarker line = Array.any (intersects 0.0 line) fixedMarkers
+        coversLine
+          | search == Standard = blocked dot
+          | otherwise = Array.any (flip (intersects 0.0) (visibleMarker { center = point })) lines
+      if room < clearance || search /= Standard && (coversLine || any hitsMarker edge)
       then best
       else do
         let
+          Pixels length = distance (offsetFrom origin point)
+          -- Former primary branches should read as children of the new parent
+          nearerCare =
+            wasPrimary && any (\center -> distance (offsetFrom center point) < Pixels length) hub
+          proximity
+            | search == Standard = 0.0
+            | otherwise = do
+              let
+                nearest d box = min d (distance (offsetFrom box.center point))
+                Pixels other = foldl nearest (Pixels length) fixedMarkers
+              2.5 * min spacing (length - other) + length * 0.7
           issue
-            | blocked dot || any hitsNode edge = Obscured
+            | coversLine || any hitsNode edge = Obscured
+            | nearerCare = Ambiguous
             | any crossesLine edge = Crossing
             | otherwise = Clear
           wall = min (min p.x (region.width - p.x)) (min (p.y - region.top) (region.bottom - p.y))
           crowded = Array.any (narrowAngle origin point) neighbours
           wallPenalty = 2.0 * max 0.0 (roomForChildren - wall)
           crowdingPenalty = if crowded then spacing * 0.5 else 0.0
-          cost = base + preferred - room + wallPenalty + crowdingPenalty
+          -- In tight spaces prefer clipping the edge of a label over crossing its text
+          obstruction box
+            | any (flip (intersects (-5.0)) box) edge = 4.0
+            | any (flip hits box) edge = 1.0
+            | otherwise = 0.0
+          overlap
+            | search == Detailed && issue == Obscured =
+              spacing * foldl (\n box -> n + obstruction box) 0.0 obstacles
+            | otherwise = 0.0
+          cost = base + proximity + overlap + preferred - room + wallPenalty + crowdingPenalty
         if not (better best issue cost)
         then best
         else foldl (tryLabel point edge issue cost) best offsets.all
@@ -197,15 +248,15 @@ placeNode rules placement children parent { node, bounds } = do
       , cost: 0.0
       }
     home = tryPoint (lengthPenalty separation) fallback bounds.marker
-    maxRebalanceLength = spacing * 1.65
+    maxRebalanceLength = spacing * if search == Standard then 1.65 else 0.75
     keepNearby = mode == Rebalance && separation <= maxRebalanceLength
     fits = home.issue == Clear && (home.cost == 0.0 || keepNearby)
   if node == Care || fits
   then home
   else do
     let
-      rays = candidateDirections bearing
-      radialDivisions = 6
+      rays = candidateDirections (4 * radialDivisions) bearing
+      radialDivisions = if search == Detailed then 12 else 6
       maximumReach = 3 * radialDivisions
       radii =
         map (\i -> spacing * toNumber i / toNumber radialDivisions) (Array.range 2 maximumReach)
@@ -218,8 +269,21 @@ placeNode rules placement children parent { node, bounds } = do
           rays
     foldl tryRadius home $ Array.sortWith (abs <<< (_ - separation)) radii
 
+moveBranch :: Canvas -> Connections -> Node -> Array Measured -> Array Measured
+moveBranch canvas connections child measured = do
+  let
+    spacing = Pixels (sqrt (canvas.width * canvas.height / toNumber (Array.length measured)) * 0.85)
+    result = place (Manual child) canvas connections spacing measured
+  if result.worst == NoRoom then measured else result.layout
+
 placeGraph :: LayoutMode -> Canvas -> Connections -> Distance -> Array Measured -> LayoutResult
-placeGraph mode canvas connections (Pixels spacing) measured = do
+placeGraph mode = place (Whole mode)
+
+data Scope = Whole LayoutMode | Manual Node
+  derive (Eq)
+
+place :: Scope -> Canvas -> Connections -> Distance -> Array Measured -> LayoutResult
+place scope canvas connections (Pixels spacing) measured = do
   let
     find items node = Array.find (\n -> n.node == node) items
     subtreeSize = branchSize connections
@@ -234,9 +298,20 @@ placeGraph mode canvas connections (Pixels spacing) measured = do
     pad box = box { halfWidth = box.halfWidth + margin, halfHeight = box.halfHeight + margin }
     contactSpacing = 0.75
     leafLinkSpacing = 0.70
-    add placementMode minimumGap unitLength previous item = do
+    reserve previous item@{ node, bounds } issue = do
       let
-        plan = if item.node == Care then previous { boxes = map pad previous.boxes } else previous
+        plan = if node == Care then previous { boxes = map pad previous.boxes } else previous
+        edge = do
+          source <- parentOf connections node >>= find plan.placed
+          pure { start: source.bounds.marker, end: bounds.marker }
+      { worst: max issue plan.worst
+      , issues: if issue == Clear then plan.issues else plan.issues + 1
+      , boxes: [ markerBox node bounds, bounds.label ] <> plan.boxes
+      , lines: fromMaybe plan.lines (flip Array.cons plan.lines <$> edge)
+      , placed: Array.cons item plan.placed
+      }
+    add search placementMode minimumGap unitLength plan item = do
+      let
         parentNode = parentOf connections item.node
         parent = _.bounds.marker <$> (parentNode >>= find plan.placed)
         childOf n = parentOf connections n.node == Just item.node
@@ -248,30 +323,29 @@ placeGraph mode canvas connections (Pixels spacing) measured = do
         rules =
           { fromCare: parentNode == Just Care
           , mode: placementMode
+          , search
           , region: regionFor canvas connections item.node
           , spacing: separation
           , clearance: minimumGap separation
           }
         { marker, label, issue } = placeNode rules plan children parent item
         bounds = nodeBounds marker item.bounds.radius label
-        edge = parent <#> \start -> { start, end: marker }
-      { worst: max issue plan.worst
-      , issues: if issue == Clear then plan.issues else plan.issues + 1
-      , boxes: [ markerBox item.node bounds, label ] <> plan.boxes
-      , lines: fromMaybe plan.lines (flip Array.cons plan.lines <$> edge)
-      , placed: Array.cons (item { bounds = bounds }) plan.placed
-      }
-    ordered = Array.sortBy order measured
+      reserve plan (item { bounds = bounds }) issue
+    movable item = case scope of
+      Whole _ -> true
+      Manual child -> Array.elem child (lineage connections item.node)
+    { yes: ordered, no: fixed } = Array.partition movable (Array.sortBy order measured)
     empty = { worst: Clear, issues: 0, boxes: [], lines: [], placed: [] }
-    run placementMode minimumGap unitLength targets = do
+    reserved = foldl (\plan item -> reserve plan item Clear) empty fixed
+    runWith search placementMode minimumGap unitLength targets = do
       let
-        result = foldl (add placementMode minimumGap unitLength) empty targets
+        result = foldl (add search placementMode minimumGap unitLength) reserved targets
         layout = measured <#> \item -> fromMaybe item (find result.placed item.node)
         nearBottom box = do
           let
             Position p = box.center
           canvas.height - p.y - box.halfHeight <= canvas.height * 0.08
-        checkFill = mode == Fresh && canvas.viewport == Mobile && result.worst == Clear
+        checkFill = scope == Whole Fresh && canvas.viewport == Mobile && result.worst == Clear
         worst
           | checkFill && not (Array.any nearBottom result.boxes) = Underfilled
           | otherwise = result.worst
@@ -289,6 +363,7 @@ placeGraph mode canvas connections (Pixels spacing) measured = do
     compact = const 3.0
     regular length = clamp 6.0 12.0 (length * 0.055)
     widerSpacing = spacing * 1.25
+    run = runWith Standard
     fresh targets = do
       let
         retry threshold unitLength previous
@@ -299,9 +374,15 @@ placeGraph mode canvas connections (Pixels spacing) measured = do
       if canvas.viewport == Mobile && best.worst >= Obscured
       then betterLayout best (run Fresh compact widerSpacing (map spreadVertically targets))
       else best
-  case mode of
-    Fresh -> fresh ordered
-    Rebalance -> do
+  case scope of
+    Manual _ -> do
+      let
+        existing = runWith Local Rebalance compact spacing ordered
+      if existing.worst == Clear
+      then existing
+      else betterLayout (runWith Detailed Rebalance (const 2.0) spacing ordered) existing
+    Whole Fresh -> fresh ordered
+    Whole Rebalance -> do
       let
         existing = run Rebalance compact spacing ordered
       if existing.worst == Clear then existing else betterLayout existing (fresh ordered)

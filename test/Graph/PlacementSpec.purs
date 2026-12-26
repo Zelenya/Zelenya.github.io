@@ -10,19 +10,35 @@ import Data.Maybe (Maybe(..))
 import Data.Traversable (for)
 import Effect (Effect)
 import Effect.Console (log)
-import Graph.Connections (original, parentOf)
+import Graph.Connections (original, parentOf, reconnect)
 import Graph.Geometry (Distance(..), Position(..), axisGap, nodeBounds)
 import Graph.Layout (Viewport(..))
 import Graph.Model (Node(..), describe)
-import Graph.Placement (LayoutIssue(..), LayoutMode(..), placeGraph)
+import Graph.Placement (LayoutIssue(..), LayoutMode(..), moveBranch, placeGraph)
 import Test.Graph.GeometryHelpers (clips, pixels)
-import Test.QuickCheck (Result(..), quickCheckGen')
+import Test.QuickCheck (Result(..), quickCheck', quickCheckGen', (<?>))
 import Test.QuickCheck.Gen (Gen, elements, shuffle)
 
 runTests :: Effect Unit
 runTests = do
   log "Branch placement preserves Care, separation and visible connections"
   quickCheckGen' 100 branchPlacement
+  log "Reconnecting a branch keeps its neighbours still"
+  let
+    canvas = { width: 1000.0, height: 700.0, viewport: Desktop }
+    at node x y = do
+      let
+        label = { center: Position { x, y: y - 24.0 }, halfWidth: 32.0, halfHeight: 10.0 }
+      { node, bounds: nodeBounds (Position { x, y }) 7.0 label }
+    fixed = [ at Care 500.0 350.0, at Art 120.0 300.0 ]
+    start = fixed <> [ at Design 840.0 300.0, at StiltHouse 900.0 450.0 ]
+  quickCheck' 1 case reconnect original { child: Design, parent: Art } of
+    Nothing -> Failed "Design should be able to connect to Art"
+    Just next -> do
+      let
+        moved = moveBranch canvas next Design start
+      (moved /= start && Array.take (Array.length fixed) moved == fixed)
+        <?> "Only Design and its branch should move"
 
 branchPlacement :: Gen Result
 branchPlacement = do

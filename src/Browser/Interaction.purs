@@ -5,6 +5,7 @@ import Prelude
 import Browser.Gesture (GrabTarget(..), Intent(..), Press, elapsedSince)
 import Browser.Gesture as Gesture
 import Browser.View as View
+import Control.Alt ((<|>))
 import Data.Array as Array
 import Data.Foldable (for_)
 import Data.Function.Uncurried (Fn2, runFn2)
@@ -15,12 +16,12 @@ import Data.Traversable (for, traverse)
 import Effect (Effect)
 import Effect.Ref as Ref
 import Effect.Uncurried (EffectFn1, EffectFn2, mkEffectFn1, runEffectFn2)
-import Graph.Connections
-  (Connections, Direction(..), availableParents, cycleParent, original, reconnect)
+import Graph.Connections (Direction(..), availableParents, cycleParent, original, reconnect)
 import Graph.Geometry (Distance(..), Position(..), distance)
 import Graph.Layout (Viewport(..))
 import Graph.Model (Node(Care), describe, nodes)
 import Graph.Navigation (Arrow(..), FocusMove(..))
+import Graph.Placement (moveBranch)
 import Hylograph.Transition.RAF as RAF
 import Physics.Magnet as Magnet
 import Physics.Simulation as Sim
@@ -46,13 +47,10 @@ import Web.UIEvent.MouseEvent as Mouse
 
 type BrowserSnapshot = { now :: RAF.Timestamp, height :: Distance, scrollY :: Distance }
 
-type ApplyConnections = Connections -> Sim.World -> Effect Unit
-
 type ControllerConfig =
   { window :: Window.Window
   , suppressClick :: Ref.Ref Boolean
-  , connections :: Connections
-  , applyConnections :: ApplyConnections
+  , redraw :: View.Drawing -> Sim.World -> Effect Unit
   , previous :: Maybe Sim.World
   , initialScroll :: Distance
   , view :: View.View
@@ -121,27 +119,25 @@ installListeners :: Window.Window -> Element -> Effect Unit
 installListeners win canvas = do
   seed <- randomSeed
   activeHandlers <- Ref.new Nothing
-  connectionsRef <- Ref.new original
   -- A resize can replace the controller before the click arrives
   suppressClick <- Ref.new false
   let
     page = Window.toEventTarget win
     graph = Element.toEventTarget canvas
     withActive action = Ref.read activeHandlers >>= flip for_ action
-    rebuild settings@{ mobile, reduced } previous = do
+    rebuild settings@{ mobile, reduced } update = do
       prior <- Ref.read activeHandlers
       for_ prior _.dispose
       let
         viewport = if mobile then Mobile else Desktop
-        applyConnections connections world = do
-          Ref.write connections connectionsRef
-          rebuild settings (Just world)
-      connections <- Ref.read connectionsRef
+        redraw drawing world = rebuild settings (Just { drawing, world })
+        previous = _.world <$> update
+        requested = (_.drawing <$> update) <|> (_.view.drawing <$> prior)
+        previousGraph = _.view.drawing.connections <$> prior
       initialScroll <- Pixels <$> Window.scrollY win
-      measured <-
-        View.createView canvas { viewport, reduced, seed, prior: _.view <$> prior } connections
-      handlers <- for measured \view -> createHandlers
-        { window: win, suppressClick, connections, applyConnections, previous, initialScroll, view }
+      measured <- View.createView canvas { viewport, reduced, seed, previousGraph } requested
+      handlers <- for measured \view ->
+        createHandlers { window: win, suppressClick, redraw, previous, initialScroll, view }
       Ref.write handlers activeHandlers
       View.setClass canvas "interactive" (isJust handlers)
       withActive \next -> next.view.keyboardFocus >>= flip for_ next.reveal
@@ -205,7 +201,7 @@ installListeners win canvas = do
           move direction = eventNode event \_ node -> withActive \handlers -> do
             Event.preventDefault event
             handlers.view.moveFocus node direction
-            -- Focusing an already focused button won't scroll it back into view.
+            -- Focusing an already focused button won't scroll it back into view
             case direction of
               Home -> when (node == Care) (handlers.reveal Care)
               Towards _ -> pure unit
@@ -237,10 +233,11 @@ installListeners win canvas = do
 createHandlers :: ControllerConfig -> Effect Handlers
 createHandlers config = do
   let
-    { window: win, suppressClick, connections, applyConnections, previous, view } = config
+    { window: win, suppressClick, redraw, previous, view } = config
+    { connections, layout, originalLayout } = view.drawing
     Pixels initialScroll = config.initialScroll
     environment = view.environment
-    home = Sim.prepare environment view.layout.bounds
+    home = Sim.prepare environment layout.bounds
     idle = { phase: Idle, world: home }
   previousPointer <- Ref.new Nothing
   state <- Ref.new idle
@@ -315,7 +312,7 @@ createHandlers config = do
           | Array.null branch.availableParents = Nothing
           | otherwise = do
             let
-              items = Spacing.locate view.layout.bounds placements
+              items = Spacing.locate layout.bounds placements
               intent =
                 { viewport: environment.viewport
                 , pointer: localPoint movement.position movement.scrollY
@@ -409,11 +406,16 @@ createHandlers config = do
           pure accepted
         Pressed _ _ _ -> pure false
         Dragging _ -> pure false
+    change world next bounds message = do
+      view.announce message
+      redraw (view.drawing { connections = next, layout = layout { bounds = bounds } }) world
     connect world child parent = case reconnect connections { child, parent } of
       Nothing -> pure false
       Just next -> do
-        view.announce ((describe child).label <> " connected to " <> (describe parent).label)
-        applyConnections next world
+        let
+          bounds = moveBranch layout.canvas next child layout.bounds
+        change world next bounds
+          ((describe child).label <> " connected to " <> (describe parent).label)
         pure true
     worldForReconnection = do
       { phase, world } <- Ref.read state
@@ -428,7 +430,7 @@ createHandlers config = do
         changeParent =
           (\world -> connect world child) <$> available <*> cycleParent connections child step
       fromMaybe (pure false) changeParent
-    reveal node = for_ (Array.find (\n -> n.node == node) view.layout.bounds) \{ bounds } -> do
+    reveal node = for_ (Array.find (\n -> n.node == node) layout.bounds) \{ bounds } -> do
       height <- Int.toNumber <$> Window.innerHeight win
       scrollY <- Window.scrollY win
       let
@@ -440,11 +442,10 @@ createHandlers config = do
         high = top + max (marker.y + bounds.radius) (label.y + bounds.label.halfHeight)
       when (low < 8.0 || high > height - 8.0)
         $ Window.scrollBy 0 (Int.round ((low + high - height) / 2.0)) win
-    resetGraph = when (connections /= original) do
+    resetGraph = when view.rearranged do
       available <- worldForReconnection
-      for_ available \world -> do
-        view.announce "Original connections restored"
-        applyConnections original world
+      for_ available \world ->
+        change world original originalLayout.bounds "Original connections restored"
     finish reason id now = do
       { phase, world } <- Ref.read state
       let
