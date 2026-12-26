@@ -27,6 +27,7 @@ package:
     dependencies:
       - console
       - quickcheck
+      - strings
 workspace:
   packageSet:
     registry: 88.0.0

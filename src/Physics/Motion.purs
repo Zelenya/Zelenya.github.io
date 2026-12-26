@@ -12,6 +12,7 @@ module Physics.Motion
   , separation
   , spring
   , settlingDuration
+  , smoothstep
   , returnFactor
   )
   where
@@ -125,6 +126,9 @@ settlingDuration (Pixels travel) = do
     base = 360.0
     scale = 24.0
   Milliseconds $ clamp shortest longest (base + scale * sqrt travel)
+
+smoothstep :: Number -> Number
+smoothstep t = t * t * (3.0 - 2.0 * t)
 
 returnFactor :: Relation -> Progress -> Number
 returnFactor role (Progress progress) = do

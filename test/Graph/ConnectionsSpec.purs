@@ -4,18 +4,41 @@ import Prelude
 
 import Data.Array as Array
 import Data.Array.NonEmpty as NEA
-import Data.Foldable (foldM)
-import Data.Maybe (Maybe(..))
+import Data.Foldable (all, foldM)
+import Data.Maybe (Maybe(..), isNothing)
 import Effect (Effect)
 import Effect.Console (log)
-import Graph.Connections (Connections, availableParents, lineage, original, parentOf, reconnect)
-import Graph.Model (Connection, Node, alternativeParents, describe, nodes)
-import Test.QuickCheck (Result(..), quickCheckGen', (<?>))
+import Graph.Connections
+  (Connections, availableParents, edges, lineage, original, parentOf, reconnect)
+import Graph.Model (Connection, Node(..), alternativeParents, describe, nodes)
+import Test.QuickCheck (Result(..), quickCheck', quickCheckGen', (<?>))
 import Test.QuickCheck.Gen (Gen, chooseInt, elements)
 
 runTests :: Effect Unit
 runTests = do
-  log "Every legal parent is available and each reconnection changes only one edge"
+  log "The authored graph has unique keys and two rooted trees"
+  let
+    keys = map (_.key <<< describe) nodes
+    roots = Array.filter (isNothing <<< _.mainParent <<< describe) nodes
+    -- Check for cycles independently of the lineage function under test
+    rooted seen node
+      | Array.elem node seen || not (known node) = false
+      | otherwise = case (describe node).mainParent of
+        Nothing -> true
+        Just parent -> rooted (Array.cons node seen) parent
+    known node = Array.elem node nodes
+    valid
+      | Array.nub keys /= keys = Failed "Duplicate node keys"
+      | roots /= [ Care, Jay ] = Failed "Unexpected roots"
+      | not (all (rooted []) nodes) = Failed "Cycle or missing parent"
+      | not (all known (nodes >>= alternativeParents)) = Failed "Missing alternative parent"
+      | otherwise = Success
+  quickCheck' 1 valid
+  log "Reconnections reject cycles and disallowed parents"
+  let
+    rejected child parent = isNothing (reconnect original { child, parent })
+  quickCheck' 1 $ rejected Stories Writing && rejected Email Care <?> "Accepted an invalid parent"
+  log "Every legal parent is available and edits change one edge without reordering children"
   quickCheckGen' 200 do
     count <- chooseInt 1 20
     applyEdits count original []
@@ -30,6 +53,9 @@ legalParents graph child = Array.filter legal candidates
     let
       path = lineage graph parent
     Just parent /= parentOf graph child && not (Array.elem child path) && Array.last path == root
+
+authoredChildren :: Array Node
+authoredChildren = Array.filter (\node -> (describe node).mainParent /= Nothing) nodes
 
 applyEdits :: Int -> Connections -> Array Connection -> Gen Result
 applyEdits remaining graph undo = do
@@ -46,10 +72,12 @@ applyEdits remaining graph undo = do
         parents = { child: (describe child).key, expected: keys expected, actual: keys actual }
       pure $ Failed $ "Unexpected parents " <> show parents
     Nothing, _
-      | remaining == 0 -> do
-        let
-          restored = foldM reconnect graph undo == Just original
-        pure $ restored <?> "Undo did not restore the original graph"
+      | map _.child (edges graph) /= authoredChildren ->
+        pure $ Failed "Connection children no longer match the authored SVG line order"
+      | remaining == 0 -> pure
+        $ foldM reconnect graph undo
+        == Just original
+        <?> "Undo did not restore the original graph"
     Nothing, Nothing -> pure $ Failed "No legal connections"
     Nothing, Just choices -> do
       edit@{ child, parent } <- elements choices

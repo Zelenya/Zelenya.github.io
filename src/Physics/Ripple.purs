@@ -7,6 +7,8 @@ import Data.Number (pow)
 import Data.Time.Duration (Milliseconds(..))
 import Graph.Geometry
   (Distance(..), Offset(..), Position, addOffsets, distance, offsetFrom, scale, translate)
+import Hylograph.Transition.Tick (easeOutQuad, lerp)
+import Physics.Motion (smoothstep)
 
 data Source = Pointer | Drag
 
@@ -16,14 +18,11 @@ data Wave = Ready | Passing Milliseconds Offset | Latched
 
 type Ring = { inset :: Number, opacity :: Number, scale :: Number }
 
-smooth :: Number -> Number
-smooth t = t * t * (3.0 - 2.0 * t)
-
 envelope :: Number -> Number
 envelope age
   | age <= 0.0 || age >= 320.0 = 0.0
-  | age < 95.0 = smooth (age / 95.0)
-  | otherwise = 1.0 - smooth ((age - 95.0) / 225.0)
+  | age < 95.0 = smoothstep (age / 95.0)
+  | otherwise = 1.0 - smoothstep ((age - 95.0) / 225.0)
 
 -- Check the whole path so a fast pointer can't skip a dot
 -- Keep the first direction so the ripple doesn't reverse at the center
@@ -50,7 +49,7 @@ sweep source now from to = do
           Pixels gap = distance side
           normal = addOffsets (scale 0.72 axis) (scale (1.0 / range) side)
           Pixels magnitude = distance normal
-          amount = strength * (1.0 - 0.66 * smooth (min 1.0 (gap / range)))
+          amount = strength * (1.0 - 0.66 * smoothstep (min 1.0 (gap / range)))
         Passing now (scale (amount / magnitude) normal)
   if travel < minTravel
   then \_ _ wave -> wave
@@ -87,7 +86,7 @@ ring (Milliseconds now) = case _ of
         f = age / 335.0
         u = 1.0 - f
       Just
-        { inset: -(3.0 + 16.0 * (1.0 - u * u))
+        { inset: lerp (-3.0) (-19.0) (easeOutQuad f)
         , opacity: 0.76 * min 1.0 (f * 5.0) * pow u 1.3
         , scale: 1.0 + 0.15 * envelope age
         }

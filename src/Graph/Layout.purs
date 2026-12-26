@@ -5,7 +5,8 @@ module Graph.Layout
   , LayoutRegion
   , inContactGroup
   , regionFor
-  , branchSize
+  , Branches
+  , branches
   , initialPositions
   )
   where
@@ -15,7 +16,7 @@ import Prelude
 import Control.Monad.State (State, evalState, get, modify_)
 import Data.Array as Array
 import Data.Int (toNumber)
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), maybe)
 import Data.Number (abs, pi)
 import Data.Traversable (for)
 import Graph.Connections (Connections, lineage, parentOf)
@@ -32,8 +33,8 @@ type Measured = { node :: Node, bounds :: NodeBounds }
 
 type LayoutRegion = { viewport :: Viewport, width :: Number, top :: Number, bottom :: Number }
 
-inContactGroup :: Connections -> Node -> Boolean
-inContactGroup connections node = node == Jay || parentOf connections node == Just Jay
+inContactGroup :: Branches -> Node -> Boolean
+inContactGroup graph node = node == Jay || graph.parent node == Just Jay
 
 contactRegion :: Number -> { greeting :: Number, bottom :: Number }
 contactRegion height = do
@@ -43,8 +44,8 @@ contactRegion height = do
     bottom = height * contactShare
   { greeting: bottom * greetingShare, bottom }
 
-regionFor :: Canvas -> Connections -> Node -> LayoutRegion
-regionFor { viewport, width, height } connections node = do
+regionFor :: Canvas -> Branches -> Node -> LayoutRegion
+regionFor { viewport, width, height } graph node = do
   let
     full = { viewport, width, top: 0.0, bottom: height }
     { greeting, bottom } = contactRegion height
@@ -53,14 +54,23 @@ regionFor { viewport, width, height } connections node = do
     Mobile
       | node == Jay -> full { bottom = bottom }
     Mobile
-      | inContactGroup connections node -> full { top = greeting, bottom = bottom }
+      | inContactGroup graph node -> full { top = greeting, bottom = bottom }
     Mobile -> full { top = bottom }
 
-branchSize :: Connections -> Node -> Int
-branchSize connections = do
+-- All seeds and placement passes share the same tree
+type Branches = { parent :: Node -> Maybe Node, size :: Node -> Int, path :: Node -> Array Node }
+
+branches :: Connections -> Branches
+branches connections = do
   let
     paths = map (lineage connections) nodes
-  \node -> Array.length $ Array.filter (Array.elem node) paths
+    entry node path = { node, path, count: Array.length (Array.filter (Array.elem node) paths) }
+    tree = Array.zipWith entry nodes paths
+    lookup node = Array.find (\item -> item.node == node) tree
+  { parent: parentOf connections
+  , size: maybe 0 _.count <<< lookup
+  , path: maybe [] _.path <<< lookup
+  }
 
 type Variation =
   { order :: Array Node
@@ -111,14 +121,13 @@ variation { width, height, viewport } = do
   pure { order: map _.node $ Array.sortWith _.rank ranked, axis, handedness, skew, contact }
 
 -- Start the largest branches opposite each other on the long axis
-initialPositions :: Seed -> Canvas -> Connections -> Array { node :: Node, marker :: Position }
-initialPositions seed canvas@{ width, height, viewport } connections = do
+initialPositions :: Seed -> Canvas -> Branches -> Array { node :: Node, marker :: Position }
+initialPositions seed canvas@{ width, height, viewport } graph = do
   let
     { order, axis, handedness, skew, contact } = evalState (variation canvas) seed
-    subtreeSize = branchSize connections
-    isDominantBranch node = subtreeSize node * 2 > Array.length nodes
-    children parent = Array.sortBy (flip $ comparing subtreeSize)
-      $ Array.filter (\node -> parentOf connections node == Just parent) order
+    isDominantBranch node = graph.size node * 2 > Array.length nodes
+    children parent = Array.sortBy (flip $ comparing graph.size)
+      $ Array.filter (\node -> graph.parent node == Just parent) order
     horizontalReach = 0.17
     verticalReach = if viewport == Mobile then 0.115 else 0.18
     dominantReach = 0.45

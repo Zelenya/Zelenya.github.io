@@ -4,15 +4,15 @@ import Prelude
 
 import Data.Maybe (Maybe(..))
 import Effect (Effect)
-import Graph.Model
-  (Connection, Kind(..), Node(..), ProjectStatus(..), describe, mainConnections, nodes)
+import Graph.Connections (edges, original)
+import Graph.Model (Connection, Kind(..), Node(..), ProjectStatus(..), describe, nodes)
 import Hylograph.HATS (ElementType(..), Tree, elem, siblings)
 import Hylograph.HATS.Friendly as F
 import Hylograph.HATS.InterpreterTick (rerender)
 
 main :: Effect Unit
 main = void $ rerender "main" $ siblings
-  [ elem SVG [ F.attr "aria-hidden" "true" ] (map renderConnection mainConnections)
+  [ elem SVG [ F.attr "aria-hidden" "true" ] (map renderConnection (edges original))
   , elem Ul [] (map renderNode nodes)
   , elem Div [ F.class_ "announcement", F.attr "role" "status" ] []
   ]

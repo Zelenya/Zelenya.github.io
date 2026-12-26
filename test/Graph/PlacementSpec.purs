@@ -4,19 +4,23 @@ import Prelude
 
 import Data.Array as Array
 import Data.Array.NonEmpty as NEA
-import Data.Foldable (all)
+import Data.Foldable (all, foldM)
 import Data.FoldableWithIndex (allWithIndex)
+import Data.Int (toNumber)
 import Data.Maybe (Maybe(..))
+import Data.String.CodeUnits as String
 import Data.Traversable (for)
 import Effect (Effect)
 import Effect.Console (log)
-import Graph.Connections (lineage, original, parentOf, reconnect)
+import Graph.Connections (Connections, lineage, original, parentOf, reconnect)
 import Graph.Geometry (Distance(..), Position(..), axisGap, nodeBounds)
-import Graph.Layout (Viewport(..), initialPositions)
+import Graph.Layout (Canvas, Measured, Viewport(..), branches, initialPositions)
 import Graph.Model (Node(..), describe)
+import Graph.Model as Model
 import Graph.Placement (LayoutIssue(..), LayoutMode(..), moveBranch, placeGraph)
 import Graph.Placement as Placement
-import Random.LCG (mkSeed)
+import Physics.Composition (arrange)
+import Random.LCG (Seed, mkSeed)
 import Test.Graph.GeometryHelpers (clips, pixels)
 import Test.QuickCheck (Result(..), quickCheck', quickCheckGen', (<?>))
 import Test.QuickCheck.Gen (Gen, elements, shuffle)
@@ -44,19 +48,53 @@ runTests = do
   log "Care shuffles two or three connections within four markers and keeps neighbours still"
   let
     -- These seeds leave room for a third move that would carry a fifth marker
-    positions = initialPositions (mkSeed 5) canvas original
+    tree = branches original
+    positions = initialPositions (mkSeed 5) canvas tree
     measured = positions <#> \{ node, marker: Position p } -> at node p.x p.y
-    before = (placeGraph Fresh canvas original (Pixels 120.0) measured).layout
-    result = Placement.shuffle (mkSeed 4) canvas before
-    changed node = parentOf result.connections node /= parentOf original node
-    count = Array.length (Array.filter changed (map _.node before))
+    before = (placeGraph Fresh canvas tree (Pixels 120.0) measured).layout
+  checkShuffle (mkSeed 4) canvas before
+
+  log "The full graph fits a narrow phone before and after reconnecting Writing to Care"
+  let
+    phone = { width: 320.0, height: 1280.0, viewport: Mobile }
+    seed = mkSeed 1339159399
+    center = Position { x: phone.width / 2.0, y: phone.height / 2.0 }
+    -- Approximate label widths and allow a second line for the project caption
+    measure node = do
+      let
+        { label, kind } = describe node
+        halfWidth = min 48.0 (4.0 * toNumber (String.length label))
+        halfHeight
+          | Model.Project Model.ComingSoon <- kind = 19.0
+          | otherwise = 10.0
+      { node, bounds: nodeBounds center 7.0 { center, halfWidth, halfHeight } }
+    check graph = quickCheck' 1 <<< checkLayout phone graph Model.nodes false
+  initial <- arrange Fresh seed phone original (map measure Model.nodes)
+  check original initial
+  case reconnect original { child: Writing, parent: Care } of
+    Nothing -> quickCheck' 1 (Failed "Expected Writing to be reconnectable to Care")
+    Just graph -> do
+      check graph (moveBranch phone graph Writing initial)
+      arrange Rebalance seed phone graph initial >>= check graph
+  checkShuffle seed phone initial
+
+checkShuffle :: Seed -> Canvas -> Array Measured -> Effect Unit
+checkShuffle seed canvas before = do
+  let
+    { connections, layout, moves } = Placement.shuffle seed canvas before
+    changed node = parentOf connections node /= parentOf original node
+    count = Array.length (Array.filter (changed <<< _.node) before)
     affected item = Array.any changed (lineage original item.node)
     neighbours = Array.filter (not <<< affected)
-  quickCheck' 1
-    $ (count == 2 || count == 3)
-    && (count == Array.length result.moves)
-    && (Array.length (Array.filter affected before) <= 4)
-    && (neighbours before == neighbours result.layout)
+    replayed = foldM reconnect original moves
+    valid
+      | count < 2 || count > 3 = Failed "Expected two or three changed connections"
+      | count /= Array.length moves = Failed "Wrong number of announced moves"
+      | replayed /= Just connections = Failed "Announced moves do not reproduce the graph"
+      | Array.length (Array.filter affected before) > 4 = Failed "Shuffle affected too many markers"
+      | neighbours before /= neighbours layout = Failed "Shuffle moved unrelated nodes"
+      | otherwise = checkLayout canvas connections (map _.node before) false layout
+  quickCheck' 1 valid
 
 branchPlacement :: Gen Result
 branchPlacement = do
@@ -67,7 +105,6 @@ branchPlacement = do
   descendants <- elements $ NEA.cons' [] [ [ Writing, Movies, ComicBook, DevTo, DevEx, GitHub ] ]
   nodes <- shuffle $ [ Care, Stories, Engineering ] <> descendants
   let
-    center = Position { x: width / 2.0, y: height / 2.0 }
     canvas = { width, height, viewport }
   measured <- for nodes \node -> do
     radius <- pixels 5 14
@@ -78,30 +115,40 @@ branchPlacement = do
       marker = Position { x: width / 2.0, y: height / 2.0 + dy }
     pure { node, bounds: nodeBounds marker radius { center: marker, halfWidth, halfHeight } }
   let
-    result = placeGraph mode canvas original (Pixels 100.0) measured
-    markerFor node = _.bounds.marker <$> Array.find (\entry -> entry.node == node) result.layout
-    markers = result.layout <#> \{ bounds } ->
+    result = placeGraph mode canvas (branches original) (Pixels 100.0) measured
+  pure case result.worst of
+    NoRoom -> Failed "Ran out of space"
+    Obscured
+      | Array.null descendants -> Failed "Obscured a direct connection to Care"
+    issue -> checkLayout canvas original nodes (issue == Obscured) result.layout
+
+checkLayout :: Canvas -> Connections -> Array Node -> Boolean -> Array Measured -> Result
+checkLayout { width, height } graph nodes allowObscured layout = do
+  let
+    center = Position { x: width / 2.0, y: height / 2.0 }
+    markerFor node = _.bounds.marker <$> Array.find (\entry -> entry.node == node) layout
+    markers = layout <#> \{ bounds } ->
       { center: bounds.marker, halfWidth: bounds.radius, halfHeight: bounds.radius }
-    labels = map _.bounds.label result.layout
+    labels = map _.bounds.label layout
     boxes = markers <> labels
+    inside { center: Position p, halfWidth, halfHeight } =
+      min p.x (width - p.x) >= halfWidth && min p.y (height - p.y) >= halfHeight
     separated i box = all (\other -> axisGap box other >= 0.0) $ Array.drop (i + 1) boxes
-    visible child = case parentOf original child >>= markerFor, markerFor child of
+    visible child = case parentOf graph child >>= markerFor, markerFor child of
       Just start, Just end -> do
         let
           misses box = not $ clips { start, end } box
         all misses labels
           && all (\box -> box.center == start || box.center == end || misses box) markers
-      _, _ -> child == Care
+      _, _ -> child == Care || child == Jay
     failure reason = Failed $ reason <> " at " <> show width <> " × " <> show height
     check
-      | map _.node result.layout /= nodes = failure "Nodes changed or reordered"
+      | map _.node layout /= nodes = failure "Nodes changed or reordered"
       | markerFor Care /= Just center = failure "Care moved"
-      | result.worst == NoRoom = failure "Ran out of space"
+      | not (all inside boxes) = failure "Marker or label outside the canvas"
       | not (allWithIndex separated boxes) = failure "Overlapping markers or labels"
-      | result.worst == Obscured && Array.null descendants =
-        failure "Obscured a direct connection to Care"
-      | result.worst == Obscured = Success
+      | allowObscured = Success
       | Just child <- Array.find (not <<< visible) nodes =
         failure $ "Blocked connection to " <> (describe child).key
       | otherwise = Success
-  pure check
+  check

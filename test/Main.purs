@@ -10,7 +10,7 @@ import Test.Graph.PlacementSpec as PlacementSpec
 
 main :: Effect Unit
 main = do
+  ConnectionsSpec.runTests
   GeometrySpec.runTests
   NavigationSpec.runTests
   PlacementSpec.runTests
-  ConnectionsSpec.runTests

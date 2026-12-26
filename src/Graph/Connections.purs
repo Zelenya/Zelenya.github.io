@@ -1,6 +1,7 @@
 module Graph.Connections
   ( Connections
   , original
+  , edges
   , parentOf
   , lineage
   , availableParents
@@ -17,7 +18,7 @@ import Control.Alternative (guard)
 import Data.Array as Array
 import Data.Maybe (Maybe(..))
 import Data.Traversable (mapAccumL)
-import Graph.Model (Connection, Node, alternativeParents, createsCycle, describe, mainConnections)
+import Graph.Model (Connection, Node, alternativeParents, describe, nodes)
 import Random.LCG (Seed, lcgNext, unSeed)
 
 -- Only exceptions to the authored graph live here
@@ -32,6 +33,11 @@ parentOf (Connections changes) node = case Array.find (\c -> c.child == node) ch
   Just change -> Just change.parent
   Nothing -> (describe node).mainParent
 
+edges :: Connections -> Array Connection
+edges graph = Array.mapMaybe edge nodes
+  where
+  edge child = parentOf graph child <#> \parent -> { child, parent }
+
 lineage :: Connections -> Node -> Array Node
 lineage connections node = Array.cons node case parentOf connections node of
   Nothing -> []
@@ -43,8 +49,8 @@ possibleParents node = Array.fromFoldable (describe node).mainParent <> alternat
 availableParents :: Connections -> Node -> Array Node
 availableParents connections child = Array.filter allowed (possibleParents child)
   where
-  current = parentOf connections
-  allowed parent = current child /= Just parent && not (createsCycle current { child, parent })
+  current = parentOf connections child
+  allowed parent = current /= Just parent && not (Array.elem child (lineage connections parent))
 
 reconnect :: Connections -> Connection -> Maybe Connections
 reconnect connections@(Connections changes) edge@{ child, parent }
@@ -57,16 +63,20 @@ reconnect connections@(Connections changes) edge@{ child, parent }
       $ if (describe child).mainParent == Just parent then remaining else Array.cons edge remaining
 
 -- A node with no grandchildren is a leaf or a parent of leaves
+shuffleCandidates :: Array Connection
+shuffleCandidates = do
+  let
+    authored = edges original
+    grandparents = Array.mapMaybe (parentOf original <<< _.parent) authored
+  { child } <- authored
+  guard (not (Array.elem child grandparents))
+  availableParents original child <#> \parent -> { child, parent }
+
 shuffleOptions :: Seed -> { count :: Int, candidates :: Array Connection }
 shuffleOptions seed = do
   let
-    grandparents = Array.mapMaybe (parentOf original <<< _.parent) mainConnections
-    options = do
-      { child } <- mainConnections
-      guard (not (Array.elem child grandparents))
-      availableParents original child <#> \parent -> { child, parent }
     rank current edge = { accum: lcgNext current, value: { edge, rank: current } }
-    { value, accum } = mapAccumL rank seed options
+    { value, accum } = mapAccumL rank seed shuffleCandidates
   { count: 2 + unSeed accum `mod` 2, candidates: map _.edge (Array.sortWith _.rank value) }
 
 data Direction = Previous | Next

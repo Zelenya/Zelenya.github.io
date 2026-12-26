@@ -21,10 +21,6 @@ const { window } = parseHTML(`<!doctype html>
 globalThis.window = window
 main()
 
-const html = window.document.toString()
-  .replaceAll(/<(svg |ul>|\/svg>|\/ul>)/g, '\n    <$1')
-  .replaceAll(/<(line |li )/g, '\n      <$1')
-  .replace('</main>', '\n  </main>') + '\n'
 mkdirSync('dist', { recursive: true })
 for (const entry of ['CNAME', 'favicon.ico', 'css', 'img', 'fonts', 'js', 'legacy.html']) {
   cpSync(entry, `dist/${entry}`, { recursive: true })
@@ -36,4 +32,4 @@ await build({
   outfile: 'dist/graph.js'
 })
 cpSync('.spago/p/hylograph-forces-0.2.0/LICENSE', 'dist/hylograph-forces-LICENSE.txt')
-writeFileSync('dist/index.html', html)
+writeFileSync('dist/index.html', window.document.toString() + '\n')

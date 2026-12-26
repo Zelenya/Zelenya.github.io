@@ -8,9 +8,8 @@ module Graph.Model
   , connectionKind
   , nodes
   , describe
-  , mainConnections
+  , nodeForKey
   , alternativeParents
-  , createsCycle
   )
   where
 
@@ -139,10 +138,8 @@ data ConnectionKind = CareConnection | BranchConnection
 connectionKind :: Connection -> ConnectionKind
 connectionKind { parent } = if parent == Care then CareConnection else BranchConnection
 
-mainConnections :: Array Connection
-mainConnections = Array.mapMaybe mainConnection nodes
-  where
-  mainConnection child = (describe child).mainParent <#> \parent -> { parent, child }
+nodeForKey :: String -> Maybe Node
+nodeForKey key = Array.find (\node -> (describe node).key == key) nodes
 
 alternativeParents :: Node -> Array Node
 alternativeParents = case _ of
@@ -176,12 +173,3 @@ alternativeParents = case _ of
   Email -> []
   LinkedIn -> []
   CV -> []
-
-createsCycle :: (Node -> Maybe Node) -> Connection -> Boolean
-createsCycle parentOf { parent, child } = walk [ child ] parent
-  where
-  walk seen current
-    | Array.elem current seen = true
-    | otherwise = case parentOf current of
-      Nothing -> false
-      Just next -> walk (Array.cons current seen) next

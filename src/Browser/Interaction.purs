@@ -2,7 +2,7 @@ module Browser.Interaction (start) where
 
 import Prelude
 
-import Browser.Gesture (GrabTarget(..), Intent(..), Press, elapsedSince)
+import Browser.Gesture (GrabTarget(..), Intent(..), Press)
 import Browser.Gesture as Gesture
 import Browser.View as View
 import Control.Alt ((<|>))
@@ -19,7 +19,7 @@ import Effect.Uncurried (EffectFn1, EffectFn2, mkEffectFn1, runEffectFn2)
 import Graph.Connections (Direction(..), availableParents, cycleParent, original, reconnect)
 import Graph.Geometry (Distance(..), Position(..), distance)
 import Graph.Layout (Viewport(..))
-import Graph.Model (Node(Care), describe, nodes)
+import Graph.Model (Node(Care), describe, nodeForKey)
 import Graph.Navigation (Arrow(..), FocusMove(..))
 import Graph.Placement (moveBranch, shuffle)
 import Hylograph.Transition.RAF as RAF
@@ -85,8 +85,6 @@ data DragUpdate = InputSample | AnimationFrame
 
 data PressOrigin = FromIdle | DuringSettling
 
-type SettlingClock = { startedAt :: RAF.Timestamp, duration :: Milliseconds }
-
 type DraggedBranch = { node :: Node, availableParents :: Array Node }
 
 type ActiveDrag =
@@ -96,7 +94,7 @@ type ActiveDrag =
   , preview :: Maybe Spacing.ConnectionPreview
   }
 
-data Phase = Idle | Pressed Node Press PressOrigin | Dragging ActiveDrag | Settling SettlingClock
+data Phase = Idle | Pressed Node Press PressOrigin | Dragging ActiveDrag | Settling Sim.Settling
 
 followDuration :: Milliseconds
 followDuration = Milliseconds 335.0
@@ -113,10 +111,10 @@ start = do
   win <- window
   doc <- Window.document win
   canvas <- querySelector (QuerySelector "main") (Document.toParentNode doc)
-  for_ canvas (installListeners win)
+  for_ canvas \element -> View.bindPage element >>= flip for_ (installListeners win element)
 
-installListeners :: Window.Window -> Element -> Effect Unit
-installListeners win canvas = do
+installListeners :: Window.Window -> Element -> View.Page -> Effect Unit
+installListeners win canvas bindings = do
   seed <- randomSeed
   activeHandlers <- Ref.new Nothing
   -- A resize can replace the controller before the click arrives
@@ -133,9 +131,9 @@ installListeners win canvas = do
         redraw drawing world = rebuild settings (Just { drawing, world })
         previous = _.world <$> update
         requested = (_.drawing <$> update) <|> (_.view.drawing <$> prior)
-        previousGraph = _.view.drawing.connections <$> prior
+        previousGraph = maybe original _.view.drawing.connections prior
       initialScroll <- Pixels <$> Window.scrollY win
-      measured <- View.createView canvas { viewport, reduced, seed, previousGraph } requested
+      measured <- View.createView bindings { viewport, reduced, seed, previousGraph } requested
       handlers <- for measured \view ->
         createHandlers { window: win, suppressClick, redraw, previous, initialScroll, view }
       Ref.write handlers activeHandlers
@@ -157,9 +155,7 @@ installListeners win canvas = do
 
     eventNode event action = for_ (Event.target event >>= Element.fromEventTarget) \target -> do
       key <- Element.closest (QuerySelector "li") target >>= traverse Element.id
-      let
-        nodeFor name = Array.find (\n -> (describe n).key == name) nodes
-      for_ (key >>= nodeFor) (action target)
+      for_ (key >>= nodeForKey) (action target)
   runEffectFn2 observeLayoutImpl canvas (mkEffectFn1 (\settings -> rebuild settings Nothing))
   onPointer graph PointerEvents.pointerdown \handlers e position snapshot ->
     when (Pointer.isPrimary e && Mouse.button (Pointer.toMouseEvent e) == 0) do
@@ -234,7 +230,7 @@ createHandlers :: ControllerConfig -> Effect Handlers
 createHandlers config = do
   let
     { window: win, suppressClick, redraw, previous, view } = config
-    { connections, layout, originalLayout } = view.drawing
+    layout@{ connections, originalBounds } = view.drawing
     Pixels initialScroll = config.initialScroll
     environment = view.environment
     home = Sim.prepare environment layout.bounds
@@ -265,7 +261,7 @@ createHandlers config = do
       Position { x: point.x - origin.x, y: point.y - origin.y + scroll - initialScroll }
     render phase world = do
       Ref.write { phase, world } state
-      view.render Nothing (Sim.placements world)
+      view.render Nothing (map _.pose (Sim.placements world))
     hover point { now, scrollY } = unless environment.reduced do
       { phase, world } <- Ref.read state
       case phase of
@@ -307,12 +303,11 @@ createHandlers config = do
       let
         time = Milliseconds now
         pose = Sim.continueReturn time (Sim.paint time world)
-        placements = Sim.placements pose
+        items = Sim.placements pose
         target
           | Array.null branch.availableParents = Nothing
           | otherwise = do
             let
-              items = Spacing.locate layout.bounds placements
               intent =
                 { viewport: environment.viewport
                 , pointer: localPoint movement.position movement.scrollY
@@ -322,7 +317,7 @@ createHandlers config = do
                 , availableParents: branch.availableParents
                 }
             Spacing.placeTargetLabel environment items preview <$> Magnet.selectTarget intent items
-      { pose, placements, target }
+      { pose, items, target }
 
     updateDrag update snapshot world active@{ branch, press, movement, preview } = do
       let
@@ -349,29 +344,20 @@ createHandlers config = do
       then Ref.write { phase: Dragging tracked, world: next } state *> requestFrame
       else do
         let
-          { pose, placements, target } = previewDrag snapshot.now next tracked
+          { pose, items, target } = previewDrag snapshot.now next tracked
           connection = target <#> \choice -> { child: branch.node, parent: choice.node }
         Ref.write { phase: Dragging (tracked { preview = target }), world: pose } state
-        view.render connection case target of
-          Nothing -> placements
-          Just choice -> Spacing.highlight choice placements
+        view.render connection (map (maybe _.pose Spacing.highlight target) items)
         let
           following = step.stationaryFor < followDuration || Sim.rippling pose || Sim.returning pose
         when (following && (scrolling || not environment.reduced)) requestFrame
 
-    tickSettling now world settling = do
-      let
-        age = elapsedSince settling.startedAt now
-      if age >= settling.duration
-      then do
+    tickSettling now world settling = case Sim.settle (Milliseconds now) settling world of
+      Nothing -> do
         reset
         -- Tab may have moved focus to a different branch during the return
         view.keyboardFocus >>= flip for_ reveal
-      else do
-        let
-          next = Sim.settle world { age, duration: settling.duration }
-        render (Settling settling) next
-        requestFrame
+      Just next -> render (Settling settling) next *> requestFrame
 
     scrolled snapshot = do
       leave
@@ -399,8 +385,7 @@ createHandlers config = do
           begin FromIdle world
         Settling settling -> do
           let
-            clock = { startedAt: Milliseconds settling.startedAt, duration: settling.duration }
-            grabbed = Sim.grab connections node (Just clock) world
+            grabbed = Sim.grab connections node (Just settling) world
           accepted <- begin DuringSettling grabbed
           when (accepted && not (Sim.returning grabbed)) cancelFrame
           pure accepted
@@ -410,7 +395,7 @@ createHandlers config = do
       (describe child).label <> " connected to " <> (describe parent).label
     change world next bounds message = do
       view.announce message
-      redraw (view.drawing { connections = next, layout = layout { bounds = bounds } }) world
+      redraw (layout { connections = next, bounds = bounds }) world
     connect world child parent = case reconnect connections { child, parent } of
       Nothing -> pure false
       Just next -> do
@@ -435,17 +420,14 @@ createHandlers config = do
       height <- Int.toNumber <$> Window.innerHeight win
       scrollY <- Window.scrollY win
       let
-        Position marker = bounds.marker
-        Position label = bounds.label.center
+        { center: Position center, halfHeight } = bounds.footprint
         Position origin = view.origin
-        top = origin.y + initialScroll - scrollY
-        low = top + min (marker.y - bounds.radius) (label.y - bounds.label.halfHeight)
-        high = top + max (marker.y + bounds.radius) (label.y + bounds.label.halfHeight)
-      when (low < 8.0 || high > height - 8.0)
-        $ Window.scrollBy 0 (Int.round ((low + high - height) / 2.0)) win
+        y = origin.y + initialScroll - scrollY + center.y
+      when (y - halfHeight < 8.0 || y + halfHeight > height - 8.0)
+        $ Window.scrollBy 0 (Int.round (y - height / 2.0)) win
     care = worldForReconnection >>= flip for_ \world ->
       if view.rearranged
-      then change world original originalLayout.bounds "Original connections restored"
+      then change world original originalBounds "Original connections restored"
       else do
         seed <- randomSeed
         let
@@ -462,7 +444,7 @@ createHandlers config = do
           then reset
           else do
             let
-              settling = { startedAt: now, duration: Sim.settlingDuration pose }
+              settling = Sim.startSettling (Milliseconds now) pose
             Ref.write { phase: Settling settling, world: Sim.release Nothing pose } state
             requestFrame
         matches press = maybe true (samePointer press.pointerId) id
@@ -484,7 +466,7 @@ createHandlers config = do
               Just choice -> connect (Sim.release result.target result.pose) branch.node choice.node
             Cancelled -> pure false
           unless joined do
-            unless environment.reduced $ view.render Nothing result.placements
+            unless environment.reduced $ view.render Nothing (map _.pose result.items)
             release result.pose
         Idle -> do
           leave
@@ -535,7 +517,7 @@ createHandlers config = do
       now <- RAF.performanceNow
       let
         world = Sim.retarget { previous: source, destination: home }
-        settling = { startedAt: now, duration: Sim.settlingDuration world }
+        settling = Sim.startSettling (Milliseconds now) world
       view.beginReturn
       render (Settling settling) world
       requestFrame

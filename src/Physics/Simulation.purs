@@ -15,7 +15,7 @@ module Physics.Simulation
   , drag
   , follow
   , release
-  , settlingDuration
+  , startSettling
   , settle
   , paint
   , placements
@@ -62,13 +62,13 @@ import Physics.Labels as Labels
 import Physics.Magnet as Magnet
 import Physics.Motion as Motion
 import Physics.Ripple as Ripple
-import Physics.Spacing (Placement)
+import Physics.Spacing (Located)
 import Physics.Spacing as Spacing
 
 type Environment =
   { width :: Number, height :: Number, gutter :: Number, viewport :: Viewport, reduced :: Boolean }
 
-type Settling = { age :: Milliseconds, duration :: Milliseconds }
+type Settling = { startedAt :: Milliseconds, duration :: Milliseconds }
 
 type NodeState =
   { node :: Node
@@ -92,8 +92,7 @@ newtype World =
     , region :: Contain.Region
     , simulated :: Array NodeState
     , displayed :: Array NodeState
-    , interrupted ::
-        Maybe { startedAt :: Milliseconds, duration :: Milliseconds, origins :: Array NodeState }
+    , interrupted :: Maybe { clock :: Settling, origins :: Array NodeState }
     , pending :: Maybe Milliseconds
     , paintedAt :: Milliseconds
     , links :: Array Spring
@@ -146,12 +145,7 @@ springs connections simulated = Array.catMaybes (Array.mapWithIndex connect simu
         restLength = distance (offsetFrom parentBody.home.marker child.home.marker)
       pure { source, target: childIndex, restLength }
 
-grab ::
-  Connections ->
-  Node ->
-  Maybe { startedAt :: Milliseconds, duration :: Milliseconds } ->
-  World ->
-  World
+grab :: Connections -> Node -> Maybe Settling -> World -> World
 grab connections held settling (World world) = do
   let
     -- Grab the dot where it appears and let the ring finish without moving it again
@@ -166,10 +160,8 @@ grab connections held settling (World world) = do
         body = if relation == Motion.Held then grip displayedBody else displayedBody
       body { start = body.nodeOffset, velocity = stationary, relation = relation }
     displaced body = body.relation == Motion.Independent && not (atHome body)
-    interrupted = settling >>= \{ startedAt, duration } ->
-      if Array.any displaced simulated
-      then Just { startedAt, duration, origins: world.simulated }
-      else Nothing
+    interrupted = settling >>= \clock ->
+      if Array.any displaced simulated then Just { clock, origins: world.simulated } else Nothing
   World
     $ world
         { simulated = simulated
@@ -250,7 +242,7 @@ applyWave region now body = case body.wave of
       next = body { nodeOffset = nodeOffset }
     next { labelShift = Labels.confineLabel region next shift }
 
-placements :: World -> Array Placement
+placements :: World -> Array Located
 placements simulation@(World world) = Spacing.placements world.paintedAt (visible simulation)
 
 -- Several pointer events can land in one frame
@@ -285,7 +277,6 @@ followGoal environment region (Milliseconds age) frames previous goal
       shift = scale (pow 0.8 frames) previous.labelShift
       rest = if distance shift < Pixels 0.025 || age > 320.0 then zeroOffset else shift
     goal { labelShift = Labels.confineLabel region goal rest }
-  | atHome previous && atHome goal = goal
   | otherwise = do
     let
       step = offsetFrom (marker previous) (marker goal)
@@ -378,12 +369,12 @@ returning (World world) = isJust world.interrupted
 
 -- Other branches keep settling even if the new drag pauses
 continueReturn :: Milliseconds -> World -> World
-continueReturn (Milliseconds now) simulation@(World world) = case world.interrupted of
+continueReturn now simulation@(World world) = case world.interrupted of
   Nothing -> simulation
-  Just { startedAt: Milliseconds start, duration, origins } -> do
+  Just { clock, origins } -> do
     let
-      age = Milliseconds (now - start)
-      restore = settlingPose world.environment world.region { age, duration }
+      progress = progressAt now clock
+      restore = settlingPose world.environment world.region progress
       advanceBody origin body
         | body.relation /= Motion.Independent = body
         | atHome origin = body
@@ -395,30 +386,42 @@ continueReturn (Milliseconds now) simulation@(World world) = case world.interrup
             , labelShift = pose.labelShift
             , labelAdjustment = pose.labelAdjustment
             }
-      interrupted = if age >= duration then Nothing else world.interrupted
+      interrupted = if progress >= 1.0 then Nothing else world.interrupted
     World
       $ world
           { displayed = Array.zipWith advanceBody origins world.displayed
           , interrupted = interrupted
           }
 
-settle :: World -> Settling -> World
-settle (World world) settling = World
-  $ world { displayed = map (settlingPose world.environment world.region settling) world.simulated }
-
-settlingPose :: Environment -> Contain.Region -> Settling -> NodeState -> NodeState
-settlingPose environment region { age: Milliseconds age, duration: Milliseconds duration } = do
+startSettling :: Milliseconds -> World -> Settling
+startSettling startedAt (World world) = do
   let
-    progress = clamp 0.0 1.0 (age / duration)
-  \body -> do
-    let
-      factor = Motion.returnFactor body.relation (Motion.Progress progress)
-      nodeOffset = scale factor body.nodeOffset
-      labelLag = limit (Pixels 4.0) (scale (progress * (1.0 - progress) * 0.047) body.nodeOffset)
-      shift = addOffsets (Labels.settlingLabelOffset environment body factor) labelLag
-      labelAdjustment = Spacing.fitLabel environment body.home body.labelAdjustment nodeOffset
-      next = body { nodeOffset = nodeOffset, labelAdjustment = labelAdjustment }
-    next { labelShift = Labels.confineLabel region next shift }
+    travel = foldl (\d body -> max d (distance body.nodeOffset)) (Pixels 0.0) world.displayed
+  { startedAt, duration: Motion.settlingDuration travel }
+
+progressAt :: Milliseconds -> Settling -> Number
+progressAt (Milliseconds now) { startedAt: Milliseconds start, duration: Milliseconds duration } =
+  clamp 0.0 1.0 ((now - start) / duration)
+
+settle :: Milliseconds -> Settling -> World -> Maybe World
+settle now clock (World world) = do
+  let
+    progress = progressAt now clock
+    restore = settlingPose world.environment world.region progress
+  if progress >= 1.0
+  then Nothing
+  else Just $ World $ world { displayed = map restore world.simulated }
+
+settlingPose :: Environment -> Contain.Region -> Number -> NodeState -> NodeState
+settlingPose environment region progress body = do
+  let
+    factor = Motion.returnFactor body.relation (Motion.Progress progress)
+    nodeOffset = scale factor body.nodeOffset
+    labelLag = limit (Pixels 4.0) (scale (progress * (1.0 - progress) * 0.047) body.nodeOffset)
+    shift = addOffsets (Labels.settlingLabelOffset environment body factor) labelLag
+    labelAdjustment = Spacing.fitLabel environment body.home body.labelAdjustment nodeOffset
+    next = body { nodeOffset = nodeOffset, labelAdjustment = labelAdjustment }
+  next { labelShift = Labels.confineLabel region next shift }
 
 confine :: Contain.Region -> NodeState -> Position -> Position
 confine region body (Position { x, y }) = do
@@ -530,6 +533,7 @@ updateParticle (World world) (Milliseconds dt) particle
     body
       { nodeOffset = nodeOffset
       , velocity = velocity
+      -- Only the held label tracks every input. Followers fit their displayed position in followGoal
       , labelAdjustment =
           Spacing.fitLabel world.environment body.home body.labelAdjustment nodeOffset
       }
@@ -550,7 +554,3 @@ advance simulation@(World world) elapsed pull = do
   applyForces simulation pull dt particles
   Tick.integrate 1.0 particles
   pure $ World $ world { simulated = map (updateParticle simulation dt) particles }
-
-settlingDuration :: World -> Milliseconds
-settlingDuration (World world) = Motion.settlingDuration
-  $ foldl (\d body -> max d (distance body.nodeOffset)) (Pixels 0.0) world.displayed

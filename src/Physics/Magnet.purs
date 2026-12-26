@@ -23,8 +23,8 @@ type Drag =
 distanceTo :: Located -> Position -> Distance
 distanceTo item point = do
   let
-    Pixels toCenter = distance (offsetFrom item.marker.center point)
-    toMarker = toCenter - item.marker.halfWidth
+    Pixels toCenter = distance (offsetFrom item.marker point)
+    toMarker = toCenter - item.radius
     toLabel = rectangleGap item.label { center: point, halfWidth: 0.0, halfHeight: 0.0 }
   Pixels $ max 0.0 (min toMarker toLabel)
 
@@ -49,7 +49,7 @@ selectTarget drag items = do
       | otherwise = do
         let
           pointer@(Pixels pointerGap) = distanceTo item drag.pointer
-          marker@(Pixels markerGap) = distanceTo item held.marker.center
+          marker@(Pixels markerGap) = distanceTo item held.marker
           carePenalty = if item.node == Care then 10.0 else 0.0
           -- Keep the current target through small reversals, but prefer a direct hit
           retentionBonus = if Just item.node == drag.previous then 10.0 else 0.0

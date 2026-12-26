@@ -1,4 +1,4 @@
-module Browser.View (View, Drawing, LayoutSnapshot, createView, setClass) where
+module Browser.View (View, Drawing, Page, bindPage, createView, setClass) where
 
 import Prelude
 
@@ -11,15 +11,14 @@ import Data.Traversable (for)
 import Effect (Effect)
 import Effect.Ref as Ref
 import Effect.Uncurried (EffectFn3, runEffectFn3)
-import Graph.Connections (Connections, availableParents, original, parentOf)
+import Graph.Connections (Connections, availableParents, edges, original, parentOf)
 import Graph.Geometry
   (NodeBounds, Offset(..), Position(..), distance, offsetFrom, translate, zeroOffset)
 import Graph.Geometry as Geometry
 import Graph.Layout (Canvas, Measured, Viewport)
-import Graph.Model (Connection, Node(..), connectionKind, describe, mainConnections, nodes)
+import Graph.Model (Connection, Node(..), connectionKind, describe, nodeForKey, nodes)
 import Graph.Navigation (FocusMove(..), nearest)
 import Graph.Placement (LayoutMode(..))
-import Hylograph.HATS.Stage (drawAttribute)
 import Physics.Composition (arrange)
 import Physics.Simulation (Environment)
 import Physics.Spacing
@@ -39,10 +38,12 @@ import Web.DOM.Node as DOM
 import Web.DOM.ParentNode (QuerySelector(..), querySelector)
 import Web.HTML.HTMLElement as HTMLElement
 
-type LayoutSnapshot = { canvas :: Canvas, bounds :: Array Measured }
-
 type Drawing =
-  { layout :: LayoutSnapshot, originalLayout :: LayoutSnapshot, connections :: Connections }
+  { canvas :: Canvas
+  , bounds :: Array Measured
+  , originalBounds :: Array Measured
+  , connections :: Connections
+  }
 
 type View =
   { environment :: Environment
@@ -96,14 +97,14 @@ type NodeElement =
   { node :: Node
   , item :: Element
   , native :: Maybe Element
-  , bounds :: NodeBounds
+  , marker :: Element
+  , label :: Element
   , drawn :: Ref.Ref Placement
   }
 
-atRest :: Node -> Placement
-atRest node =
-  { node
-  , nodeOffset: zeroOffset
+atRest :: Placement
+atRest =
+  { nodeOffset: zeroOffset
   , labelOffset: zeroOffset
   , layer: 0
   , visibility: NoDelay 1.0
@@ -138,61 +139,94 @@ renderNode { item, drawn } next@{ nodeOffset, labelOffset, layer, visibility } =
     style "--lift" (maybe "" (show <<< _.scale) next.ring)
   Ref.write next drawn
 
-measureNode :: Element -> DOMRect -> Maybe (Array Measured) -> Node -> MaybeT Effect NodeElement
-measureNode canvas area cachedBounds node = do
-  item <- find canvas ("#" <> (describe node).key)
-  bounds <- case cachedBounds >>= Array.find (\n -> n.node == node) of
-    Just entry -> pure entry.bounds
-    Nothing -> do
-      marker <- find item ".mark" >>= lift <<< Element.getBoundingClientRect
-      label <- find item ".label" >>= lift <<< Element.getBoundingClientRect
-      pure $ boundsFor { canvas: area, marker, label }
-  drawn <- lift $ Ref.new (atRest node)
-  native <- lift $ runMaybeT $ find item "a, button"
-  pure { node, item, native, bounds, drawn }
+type LinePose =
+  { start :: Position
+  , end :: Position
+  , factor :: Number
+  , visibility :: Visibility
+  , selected :: Boolean
+  }
+
+type LineElement = { line :: Element, drawn :: Ref.Ref (Maybe LinePose) }
+
+newtype Page =
+  Page
+    { canvas :: Element
+    , careButton :: Element
+    , status :: Element
+    , elements :: Array NodeElement
+    , lines :: Array LineElement
+    , destination :: Ref.Ref (Maybe Node)
+    }
+
+-- An edit changes a line's source, never its child or the DOM element representing it
+bindPage :: Element -> Effect (Maybe Page)
+bindPage canvas = runMaybeT do
+  svg <- find canvas "svg"
+  careButton <- find canvas "#care button"
+  status <- find canvas ".announcement"
+  elements <- for nodes \node -> do
+    item <- find canvas ("#" <> (describe node).key)
+    marker <- find item ".mark"
+    label <- find item ".label"
+    native <- lift $ runMaybeT $ find item "a, button"
+    drawn <- lift $ Ref.new atRest
+    pure { node, item, marker, label, native, drawn }
+  lines <- for (edges original) \{ child } -> do
+    line <- find svg ("line[data-child=\"" <> (describe child).key <> "\"]")
+    drawn <- lift $ Ref.new Nothing
+    pure { line, drawn }
+  destination <- lift $ Ref.new Nothing
+  pure $ Page { canvas, careButton, status, elements, lines, destination }
+
+measureNode :: DOMRect -> NodeElement -> Effect Measured
+measureNode canvas entry = ado
+  marker <- Element.getBoundingClientRect entry.marker
+  label <- Element.getBoundingClientRect entry.label
+  in { node: entry.node, bounds: boundsFor { canvas, marker, label } }
 
 controlFor :: NodeElement -> Element
 controlFor entry = fromMaybe entry.item entry.native
 
-findNodeElement :: Array NodeElement -> Node -> Maybe NodeElement
-findNodeElement nodeElements node = Array.find (\entry -> entry.node == node) nodeElements
+findNode :: forall r. Array { node :: Node | r } -> Node -> Maybe { node :: Node | r }
+findNode items node = Array.find (\entry -> entry.node == node) items
+
+type Endpoint = { node :: Node, marker :: Position, drawn :: Ref.Ref Placement }
 
 prepareConnection ::
-  Element ->
   Viewport ->
-  Array NodeElement ->
+  Array Endpoint ->
+  LineElement ->
   Connection ->
   MaybeT Effect (Maybe Connection -> Effect Unit)
-prepareConnection svg viewport nodeElements connection@{ child, parent } = do
-  source <- MaybeT $ pure $ findNodeElement nodeElements parent
-  target <- MaybeT $ pure $ findNodeElement nodeElements child
-  line <- find svg ("line[data-child=\"" <> (describe child).key <> "\"]")
-  drawn <- lift $ Ref.new Nothing
+prepareConnection viewport endpoints { line, drawn } connection@{ child, parent } = do
+  source <- MaybeT $ pure $ findNode endpoints parent
+  target <- MaybeT $ pure $ findNode endpoints child
   let
-    restLength = distance (offsetFrom source.bounds.marker target.bounds.marker)
+    restLength = distance (offsetFrom source.marker target.marker)
     stretchOpacity = connectionOpacity viewport { kind: connectionKind connection, restLength }
     render preview = do
       let
         joining = preview >>= \e ->
-          if e.child == child then findNodeElement nodeElements e.parent else Nothing
+          if e.child == child then findNode endpoints e.parent else Nothing
         origin = fromMaybe source joining
       from <- Ref.read origin.drawn
       to <- Ref.read target.drawn
       previous <- Ref.read drawn
       let
-        start@(Position a) = translate origin.bounds.marker from.nodeOffset
-        end@(Position b) = translate target.bounds.marker to.nodeOffset
+        start@(Position a) = translate origin.marker from.nodeOffset
+        end@(Position b) = translate target.marker to.nodeOffset
         factor = stretchOpacity (distance (offsetFrom start end))
         visibility = connectionVisibility from.visibility to.visibility
         selected = isJust joining
       when (maybe true (\old -> old.selected /= selected) previous)
         $ setClass line "joining" selected
       when (maybe true (\old -> old.start /= start) previous) do
-        drawAttribute line "x1" (show a.x)
-        drawAttribute line "y1" (show a.y)
+        Element.setAttribute "x1" (show a.x) line
+        Element.setAttribute "y1" (show a.y) line
       when (maybe true (\old -> old.end /= end) previous) do
-        drawAttribute line "x2" (show b.x)
-        drawAttribute line "y2" (show b.y)
+        Element.setAttribute "x2" (show b.x) line
+        Element.setAttribute "y2" (show b.y) line
       when (maybe true (\old -> old.visibility /= visibility) previous)
         $ setVisibility line visibility
       when (maybe true (\old -> old.factor /= factor) previous)
@@ -202,8 +236,8 @@ prepareConnection svg viewport nodeElements connection@{ child, parent } = do
   lift $ setClass line "care-connection" (parent == Care)
   pure render
 
-positionNode :: NodeElement -> Effect Unit
-positionNode { item, bounds } = do
+positionNode :: NodeElement -> Measured -> Effect Unit
+positionNode { item } { bounds } = do
   let
     Position p = bounds.marker
     Offset labelOffset = offsetFrom bounds.marker bounds.label.center
@@ -221,7 +255,7 @@ canReuseLayout before after = do
     sameViewport = before.viewport == after.viewport
   sameViewport && close before.width after.width && close before.height after.height
 
-scaleNode :: Canvas -> Canvas -> Measured -> NodeElement -> Measured
+scaleNode :: Canvas -> Canvas -> Measured -> Measured -> Measured
 scaleNode before after old { node, bounds } = do
   let
     Position p = old.bounds.marker
@@ -232,60 +266,63 @@ scaleNode before after old { node, bounds } = do
   { node, bounds: Geometry.nodeBounds point bounds.radius label }
 
 createView ::
-  Element ->
-  { viewport :: Viewport, reduced :: Boolean, seed :: Seed, previousGraph :: Maybe Connections } ->
+  Page ->
+  { viewport :: Viewport, reduced :: Boolean, seed :: Seed, previousGraph :: Connections } ->
   Maybe Drawing ->
   Effect (Maybe View)
-createView canvas { viewport, reduced, seed, previousGraph } requested = runMaybeT do
+createView (Page page) { viewport, reduced, seed, previousGraph } requested = runMaybeT do
+  let
+    { canvas, elements, careButton, status, lines, destination } = page
   lift $ setClass canvas "interactive" true
   area@{ width, height } <- lift $ Element.getBoundingClientRect canvas
-  svg <- find canvas "svg"
-  careButton <- find canvas "#care button"
-  status <- find canvas ".announcement"
   let
     size = { viewport, width, height }
     environment = { viewport, width, height, reduced, gutter: area.left }
-    connected edge = edge { parent = fromMaybe edge.parent (parentOf connections edge.child) }
-    connections = maybe original _.connections requested
-    cachedBounds = requested >>= \drawing ->
-      if drawing.layout.canvas == size then Just drawing.layout.bounds else Nothing
-  measured <- for nodes (measureNode canvas area cachedBounds)
+  -- Current and restore positions always share the same canvas and measurements.
+  drawing <- lift case requested of
+    Just current
+      | current.canvas == size -> pure current
+    _ -> do
+      measured <- for elements (measureNode area)
+      let
+        graph = maybe original _.connections requested
+        fit connections select = case requested of
+          Just current
+            | canReuseLayout current.canvas size -> arrange Rebalance seed size connections
+              (Array.zipWith (scaleNode current.canvas size) (select current) measured)
+          _ -> arrange Fresh seed size connections measured
+      bounds <- fit graph _.bounds
+      originalBounds <- case requested of
+        Just current
+          | graph /= original || current.bounds /= current.originalBounds ->
+            fit original _.originalBounds
+        _ -> pure bounds
+      pure { canvas: size, bounds, originalBounds, connections: graph }
   let
-    measurements = measured <#> \{ node, bounds } -> { node, bounds }
-    -- Reuse the resting layout when only the connections changed
-    fit graph = case _ of
-      Just layout
-        | layout.canvas == size -> pure layout.bounds
-      Just layout
-        | canReuseLayout layout.canvas size -> arrange Rebalance seed size graph
-          (Array.zipWith (scaleNode layout.canvas size) layout.bounds measured)
-      _ -> arrange Fresh seed size graph measurements
-  nodeBounds <- lift $ fit connections (_.layout <$> requested)
-  originalBounds <- lift case requested of
-    Nothing -> pure nodeBounds
-    Just drawing
-      | drawing.layout == drawing.originalLayout && connections == original -> pure nodeBounds
-    Just drawing -> fit original (Just drawing.originalLayout)
-  let
-    layout = { canvas: size, bounds: nodeBounds }
-    originalLayout = { canvas: size, bounds: originalBounds }
+    { connections, bounds: nodeBounds, originalBounds } = drawing
     rearranged = connections /= original || nodeBounds /= originalBounds
     action = if rearranged then "Restore original connections" else "Shuffle connections"
-    homes = Array.zipWith (\entry home -> entry { bounds = home.bounds }) measured nodeBounds
-  lines <- for mainConnections (prepareConnection svg viewport homes <<< connected)
-  destination <- lift $ Ref.new Nothing
+    links = edges connections
+    landing = Array.mapMaybe receiving links
+    receiving { parent, child }
+      | parentOf previousGraph child == Just parent = Nothing
+      | otherwise = findNode elements parent
+    endpoint { drawn } { node, bounds } = { node, marker: bounds.marker, drawn }
+    endpoints = Array.zipWith endpoint elements nodeBounds
+  -- Both arrays follow the authored child order, even after a reconnection.
+  renderLines <- Array.zipWithA (prepareConnection viewport endpoints) lines links
   lift do
-    for_ homes positionNode
+    for_ (Array.zipWith positionNode elements nodeBounds) identity
     Element.setAttribute "aria-label" ("Care — " <> action) careButton
     Element.setAttribute "title" action careButton
     Element.removeAttribute "disabled" careButton
-    for_ homes \entry@{ node, item, native } -> do
+    for_ elements \entry@{ node, item, native } -> do
       let
         control = controlFor entry
         options = availableParents connections node
         name = maybe "" (\n -> (describe n).label) (parentOf connections node)
         navigation = "ArrowLeft ArrowRight ArrowUp ArrowDown Home"
-      -- Allow arrow focus on static nodes without adding them to the Tab order
+      -- Allow arrow focus on static nodes without adding them to the Tab order.
       unless (isJust native)
         $ Element.setAttribute "tabindex" (if Array.null options then "-1" else "0") item
       if Array.null options
@@ -302,56 +339,50 @@ createView canvas { viewport, reduced, seed, previousGraph } requested = runMayb
       target <- case direction of
         Home -> pure (Just Care)
         Towards arrow -> do
-          markers <- for homes \entry -> do
+          markers <- for endpoints \entry -> do
             pose <- Ref.read entry.drawn
-            pure { node: entry.node, marker: translate entry.bounds.marker pose.nodeOffset }
+            pure { node: entry.node, marker: translate entry.marker pose.nodeOffset }
           pure (nearest arrow node markers)
       let
-        control = controlFor <$> (target >>= findNodeElement homes)
+        control = controlFor <$> (target >>= findNode elements)
       for_ (control >>= HTMLElement.fromElement) HTMLElement.focus
     keyboardFocus = runMaybeT do
       item <- find canvas "li:focus-visible, li:has(:focus-visible)"
       key <- lift $ Element.id item
-      MaybeT $ pure $ Array.find (\node -> (describe node).key == key) nodes
+      MaybeT $ pure $ nodeForKey key
     origin = Position { x: area.left, y: area.top }
     announce = flip DOM.setTextContent (Element.toNode status)
-    clearLanding = for_ homes \{ item } -> setClass item "landing" false
-    beginReturn = do
-      setClass canvas "moving" true
-      for_ nodes \node -> do
-        let
-          parent = parentOf connections node
-        when (parent /= parentOf (fromMaybe original previousGraph) node)
-          $ for_ (parent >>= findNodeElement homes) \target -> setClass target.item "landing" true
+    markLanding enabled = for_ landing \entry -> setClass entry.item "landing" enabled
+    beginReturn = setClass canvas "moving" true *> markLanding true
     hold node options = do
-      clearLanding
+      markLanding false
       setClass canvas "moving" true
-      for_ homes \entry -> do
+      for_ elements \entry -> do
         setClass entry.item "held" (entry.node == node)
         setClass entry.item "available" (Array.elem entry.node options)
     select next = do
       previous <- Ref.read destination
       when (previous /= next) do
-        for_ (previous >>= findNodeElement homes) \old -> setClass old.item "destination" false
-        for_ (next >>= findNodeElement homes) \new -> setClass new.item "destination" true
+        for_ (previous >>= findNode elements) \old -> setClass old.item "destination" false
+        for_ (next >>= findNode elements) \new -> setClass new.item "destination" true
         Ref.write next destination
     release = do
       select Nothing
-      for_ homes \entry -> do
+      for_ elements \entry -> do
         setClass entry.item "held" false
         setClass entry.item "available" false
     render preview placements = do
       select (map _.parent preview)
-      for_ (Array.zipWith renderNode homes placements) identity
-      for_ lines \draw -> draw preview
+      for_ (Array.zipWith renderNode elements placements) identity
+      for_ renderLines \draw -> draw preview
     rest = do
-      clearLanding
+      markLanding false
       release
       setClass canvas "moving" false
-      render Nothing (map atRest nodes)
+      render Nothing (Array.replicate (Array.length elements) atRest)
   pure
     { environment
-    , drawing: { layout, originalLayout, connections }
+    , drawing
     , rearranged
     , moveFocus
     , keyboardFocus
