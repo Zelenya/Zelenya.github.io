@@ -4,8 +4,6 @@ module Graph.Model
   , ProjectStatus(..)
   , Details
   , Connection
-  , ConnectionKind(..)
-  , connectionKind
   , nodes
   , describe
   , nodeForKey
@@ -132,11 +130,6 @@ describe = case _ of
   link key label parent url = node key label (Link url) (Just parent)
 
 type Connection = { parent :: Node, child :: Node }
-
-data ConnectionKind = CareConnection | BranchConnection
-
-connectionKind :: Connection -> ConnectionKind
-connectionKind { parent } = if parent == Care then CareConnection else BranchConnection
 
 nodeForKey :: String -> Maybe Node
 nodeForKey key = Array.find (\node -> (describe node).key == key) nodes

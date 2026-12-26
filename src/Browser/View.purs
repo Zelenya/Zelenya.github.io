@@ -16,7 +16,7 @@ import Graph.Geometry
   (NodeBounds, Offset(..), Position(..), distance, offsetFrom, translate, zeroOffset)
 import Graph.Geometry as Geometry
 import Graph.Layout (Canvas, Measured, Viewport)
-import Graph.Model (Connection, Node(..), connectionKind, describe, nodeForKey, nodes)
+import Graph.Model (Connection, Node(..), describe, nodeForKey, nodes)
 import Graph.Navigation (FocusMove(..), nearest)
 import Graph.Placement (LayoutMode(..))
 import Physics.Composition (arrange)
@@ -199,12 +199,13 @@ prepareConnection ::
   LineElement ->
   Connection ->
   MaybeT Effect (Maybe Connection -> Effect Unit)
-prepareConnection viewport endpoints { line, drawn } connection@{ child, parent } = do
+prepareConnection viewport endpoints { line, drawn } { child, parent } = do
   source <- MaybeT $ pure $ findNode endpoints parent
   target <- MaybeT $ pure $ findNode endpoints child
   let
     restLength = distance (offsetFrom source.marker target.marker)
-    stretchOpacity = connectionOpacity viewport { kind: connectionKind connection, restLength }
+    fromCare = parent == Care
+    stretchOpacity = connectionOpacity viewport { fromCare, restLength }
     render preview = do
       let
         joining = preview >>= \e ->
@@ -233,7 +234,7 @@ prepareConnection viewport endpoints { line, drawn } connection@{ child, parent 
         $ runEffectFn3 setStylePropertyImpl line "--stretch"
             (if factor == 1.0 then "" else show factor)
       Ref.write (Just { start, end, factor, visibility, selected }) drawn
-  lift $ setClass line "care-connection" (parent == Care)
+  lift $ setClass line "care-connection" fromCare
   pure render
 
 positionNode :: NodeElement -> Measured -> Effect Unit

@@ -77,7 +77,7 @@ type NodeState =
   , labelShift :: Offset
   , wave :: Ripple.Wave
   , relation :: Motion.Relation
-  , start :: Offset
+  , start :: Position
   , nodeOffset :: Offset
   , velocity :: Velocity
   }
@@ -112,7 +112,7 @@ prepare environment measured = do
       , labelShift: zeroOffset
       , wave: Ripple.Ready
       , relation: Motion.Independent
-      , start: zeroOffset
+      , start: bounds.marker
       , nodeOffset: zeroOffset
       , velocity: stationary
       }
@@ -158,7 +158,7 @@ grab connections held settling (World world) = do
       let
         relation = Motion.relation connections held displayedBody.node
         body = if relation == Motion.Held then grip displayedBody else displayedBody
-      body { start = body.nodeOffset, velocity = stationary, relation = relation }
+      body { start = marker body, velocity = stationary, relation = relation }
     displaced body = body.relation == Motion.Independent && not (atHome body)
     interrupted = settling >>= \clock ->
       if Array.any displaced simulated then Just { clock, origins: world.simulated } else Nothing
@@ -296,27 +296,34 @@ followGoal environment region (Milliseconds age) frames previous goal
         | otherwise = Labels.confineLabel region next shift
     next { labelShift = labelShift }
 
+heldPoint :: Contain.Region -> NodeState -> Offset -> Maybe Position -> Position
+heldPoint region body pointer target = do
+  let
+    point = translate body.start pointer
+  confine region body $ maybe point (\goal -> Magnet.attract { target: goal, marker: point }) target
+
 drag ::
   World ->
   { elapsed :: Milliseconds, pointer :: Offset, still :: Milliseconds, target :: Maybe Node } ->
   Effect World
 drag simulation@(World world) { elapsed, pointer, still, target }
   | world.environment.reduced = pure $ nudge simulation pointer still
-  | otherwise = do
-    let
-      dragFrom body = do
-        let
-          start = translate body.home.marker body.start
-          point = translate start pointer
-          destination = target >>= \node -> Array.find (\p -> p.node == node) world.displayed
-          pulled = maybe point (\other -> Magnet.attract { target: marker other, marker: point })
-            destination
-        offsetFrom start (confine world.region body pulled)
-      pull = maybe zeroOffset dragFrom
-        $ Array.find (\body -> body.relation == Motion.Held) world.simulated
-      maxDragDistance = max world.maxDragDistance (distance pull)
-      next = World $ world { maxDragDistance = maxDragDistance, pending = Just still }
-    advance next elapsed pull
+  | otherwise = case Array.find (\body -> body.relation == Motion.Held) world.simulated of
+    Nothing -> pure simulation
+    Just held -> do
+      let
+        destination = target >>= \node ->
+          marker <$> Array.find (\p -> p.node == node) world.displayed
+        point = heldPoint world.region held pointer destination
+        pull = offsetFrom held.start point
+        maxDragDistance = max world.maxDragDistance (distance pull)
+        next = world { maxDragDistance = maxDragDistance, pending = Just still }
+        dt = clamp (Milliseconds 0.25) (Milliseconds 24.0) elapsed
+      -- Hylograph mutates particles, so each tick needs a fresh set
+      particles <- map (prepareParticle point dt) <$> pure world.simulated
+      applyForces (World next) pull dt particles
+      Tick.integrate 1.0 particles
+      pure $ World $ next { simulated = map (updateParticle (World next) dt) particles }
 
 -- Move only the held dot during a pause or with reduced motion
 nudge :: World -> Offset -> Milliseconds -> World
@@ -326,8 +333,7 @@ nudge (World world) pointer still = do
       | body.relation /= Motion.Held = body
       | otherwise = do
         let
-          start = translate body.home.marker body.start
-          point = confine world.region body (translate start pointer)
+          point = heldPoint world.region body pointer Nothing
           offset = offsetFrom body.home.marker point
           adjustment = Spacing.fitLabel world.environment body.home body.labelAdjustment offset
         body { nodeOffset = offset, labelAdjustment = adjustment }
@@ -429,16 +435,13 @@ confine region body (Position { x, y }) = do
     r = body.home.radius + 4.0
   Position (Contain.project region 0.0 r r x y)
 
-prepareParticle :: World -> Offset -> Milliseconds -> NodeState -> Particle
-prepareParticle (World world) pull elapsed@(Milliseconds dt) body = do
+prepareParticle :: Position -> Milliseconds -> NodeState -> Particle
+prepareParticle point elapsed@(Milliseconds dt) body = do
   let
     held = body.relation == Motion.Held
     pinned = held || body.relation == Motion.Independent
     pin coord = if pinned then notNull coord else null
-    Position position =
-      if held
-      then confine world.region body (translate body.home.marker (addOffsets body.start pull))
-      else marker body
+    Position position = if held then point else marker body
     Velocity velocity = body.velocity
     carry
       | pinned = 0.0
@@ -535,7 +538,9 @@ updateParticle (World world) (Milliseconds dt) particle
       , velocity = velocity
       -- Only the held label tracks every input. Followers fit their displayed position in followGoal
       , labelAdjustment =
-          Spacing.fitLabel world.environment body.home body.labelAdjustment nodeOffset
+          if body.relation == Motion.Held
+          then Spacing.fitLabel world.environment body.home body.labelAdjustment nodeOffset
+          else Spacing.noAdjustment
       }
     where
     body = particle.body
@@ -544,13 +549,3 @@ updateParticle (World world) (Milliseconds dt) particle
     nodeOffset = offsetFrom body.home.marker position
     component axis impulse = if axis point /= axis raw then 0.0 else impulse / dt
     velocity = Velocity { x: component _.x particle.vx, y: component _.y particle.vy }
-
-advance :: World -> Milliseconds -> Offset -> Effect World
-advance simulation@(World world) elapsed pull = do
-  let
-    dt = clamp (Milliseconds 0.25) (Milliseconds 24.0) elapsed
-  -- Hylograph mutates particles, so each tick needs a fresh set
-  particles <- map (prepareParticle simulation pull dt) <$> pure world.simulated
-  applyForces simulation pull dt particles
-  Tick.integrate 1.0 particles
-  pure $ World $ world { simulated = map (updateParticle simulation dt) particles }

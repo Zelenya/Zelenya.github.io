@@ -40,7 +40,7 @@ import Graph.Geometry
   , zeroOffset
   )
 import Graph.Layout (Viewport(..))
-import Graph.Model (ConnectionKind(..), Node)
+import Graph.Model (Node)
 import Hylograph.Transition.Tick (lerp)
 import Physics.Motion (Relation(..), isDescendant, smoothstep)
 import Physics.Ripple as Ripple
@@ -62,23 +62,16 @@ isCovered visibility = opacity visibility < 0.5
 connectionVisibility :: Visibility -> Visibility -> Visibility
 connectionVisibility parent child = if opacity parent < opacity child then parent else child
 
-type ConnectionFade = { start :: Distance, range :: Distance }
-
-connectionFade :: Viewport -> ConnectionFade
-connectionFade = case _ of
-  Desktop -> { start: Pixels 240.0, range: Pixels 78.0 }
-  Mobile -> { start: Pixels 165.0, range: Pixels 54.0 }
-
 connectionOpacity ::
-  Viewport -> { kind :: ConnectionKind, restLength :: Distance } -> Distance -> Number
-connectionOpacity viewport { kind, restLength: Pixels rest } = do
+  Viewport -> { fromCare :: Boolean, restLength :: Distance } -> Distance -> Number
+connectionOpacity viewport { fromCare, restLength: Pixels rest } = do
   let
-    { start: Pixels start, range: Pixels range } = connectionFade viewport
+    { start, range } = case viewport of
+      Desktop -> { start: 240.0, range: 78.0 }
+      Mobile -> { start: 165.0, range: 54.0 }
     careSlack = 4.0
     minimumSlack = 32.0
-    slack = case kind of
-      CareConnection -> careSlack
-      BranchConnection -> max minimumSlack (start - rest)
+    slack = if fromCare then careSlack else max minimumSlack (start - rest)
   \(Pixels current) -> 1.0 - smoothstep (clamp 0.0 1.0 ((current - rest - slack) / range))
 
 type Placement =

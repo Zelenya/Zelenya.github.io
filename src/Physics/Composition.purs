@@ -16,7 +16,6 @@ import Graph.Layout
 import Graph.Model (Node(..))
 import Graph.Placement (LayoutIssue(..), LayoutMode(..), betterLayout, placeGraph)
 import Hylograph.Forces.Contain as Contain
-import Hylograph.Forces.Link as Link
 import Hylograph.Forces.ManyBody as ManyBody
 import Hylograph.Forces.Node as Node
 import Hylograph.Forces.Random as Random
@@ -67,7 +66,6 @@ settle canvas graph (Pixels spacing) measured = do
   let
     { width, height } = canvas
     mobile = canvas.viewport == Mobile
-    linkStrength = 0.55
     repulsion = 0.024
     attractionStrength = 0.082
     boundaryStrength = 0.45
@@ -78,15 +76,6 @@ settle canvas graph (Pixels spacing) measured = do
           fromMaybe bounds.marker $ _.marker <$> Array.find (\n -> n.node == node) initial
         pin = if node == Care || node == Jay then notNull else const null
       { x: p.x, y: p.y, vx: 0.0, vy: 0.0, start: p, fx: pin p.x, fy: pin p.y, node, bounds }
-    relativeLength parent node
-      | mobile && parent == Care = 1.05
-      | mobile || graph.size node > 1 = 0.6
-      | otherwise = 0.45
-    edge target { node } = do
-      parent <- graph.parent node
-      source <- Array.findIndex (\entry -> entry.node == parent) measured
-      pure { source, target, length: spacing * relativeLength parent node }
-    edges = Array.catMaybes $ Array.mapWithIndex edge measured
     padding = spacing * if mobile then 0.35 else 0.2
     region { node } = do
       let
@@ -98,11 +87,6 @@ settle canvas graph (Pixels spacing) measured = do
     let
       -- The forces update this private array of particles in place
       particles = map (particle initial) measured
-      links = Link.initialize
-        ( Link.defaultConfig
-            { distance = _.length, strength = Link.strengthPerLink (const linkStrength) }
-        )
-        random particles edges
       charge = ManyBody.initialize
         ( ManyBody.defaultConfig
             { strength = const (-repulsion * spacing * spacing), distanceMin = 25.0, theta = 0.0 }
@@ -137,7 +121,6 @@ settle canvas graph (Pixels spacing) measured = do
       let
         t = toNumber step / toNumber steps
         alpha = t * t
-      Link.apply links alpha
       ManyBody.apply charge alpha
       Towards.apply attraction alpha
       RectCollide.apply collisions
