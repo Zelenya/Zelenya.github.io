@@ -5,10 +5,12 @@ module Graph.Geometry
   , Distance(..)
   , zeroOffset
   , stationary
+  , addOffsets
+  , scale
+  , limit
   , offsetFrom
   , translate
   , distance
-  , speed
   )
   where
 
@@ -33,18 +35,24 @@ zeroOffset = Offset { x: 0.0, y: 0.0 }
 stationary :: Velocity
 stationary = Velocity { x: 0.0, y: 0.0 }
 
+addOffsets :: Offset -> Offset -> Offset
+addOffsets (Offset a) (Offset b) = Offset { x: a.x + b.x, y: a.y + b.y }
+
+scale :: Number -> Offset -> Offset
+scale factor (Offset delta) = Offset { x: factor * delta.x, y: factor * delta.y }
+
+limit :: Distance -> Offset -> Offset
+limit (Pixels bound) delta =
+  let
+    Pixels length = distance delta
+  in
+    if length > bound then scale (bound / length) delta else delta
+
 offsetFrom :: Position -> Position -> Offset
 offsetFrom (Position start) (Position end) = Offset { x: end.x - start.x, y: end.y - start.y }
 
 translate :: Position -> Offset -> Position
 translate (Position p) (Offset delta) = Position { x: p.x + delta.x, y: p.y + delta.y }
 
-magnitude :: { x :: Number, y :: Number } -> Number
-magnitude { x, y } = sqrt (x * x + y * y)
-
 distance :: Offset -> Distance
-distance (Offset delta) = Pixels (magnitude delta)
-
--- CSS pixels per millisecond
-speed :: Velocity -> Number
-speed (Velocity velocity) = magnitude velocity
+distance (Offset { x, y }) = Pixels $ sqrt (x * x + y * y)

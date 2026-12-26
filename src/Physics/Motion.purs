@@ -9,12 +9,8 @@ module Physics.Motion
   , parentInfluence
   , branchForces
   , linkStrength
-  , relaxedLinkScale
-  , returnLinkScale
   , separation
-  , velocitySmoothing
   , spring
-  , glide
   , settlingDuration
   , returnFactor
   )
@@ -27,9 +23,10 @@ import Data.Int (toNumber)
 import Data.Maybe (Maybe(..))
 import Data.Number (exp, sqrt)
 import Data.Time.Duration (Milliseconds(..))
-import Graph.Geometry (Distance(..), Offset(..), Velocity(..), speed)
+import Graph.Connections (Connections, lineage, parentOf)
+import Graph.Geometry (Distance(..))
 import Graph.Layout (Viewport(..))
-import Graph.Model (Node(..), describe)
+import Graph.Model (Node(..))
 
 newtype Steps = Steps Int
 
@@ -38,19 +35,14 @@ derive newtype instance Eq Steps
 data Relation = Held | Descendant Steps | Parent | Independent
   derive (Eq)
 
-relation :: Node -> Node -> Relation
-relation held node
+relation :: Connections -> Node -> Node -> Relation
+relation connections held node
   | held == Care || node == Care = Independent
   | held == node = Held
-  | (describe held).mainParent == Just node = Parent
-  | otherwise = case Array.elemIndex held (pathToRoot node) of
+  | parentOf connections held == Just node = Parent
+  | otherwise = case Array.elemIndex held (lineage connections node) of
     Just down -> Descendant (Steps down)
     Nothing -> Independent
-
-pathToRoot :: Node -> Array Node
-pathToRoot node = Array.cons node case (describe node).mainParent of
-  Nothing -> []
-  Just parent -> pathToRoot parent
 
 isDescendant :: Relation -> Boolean
 isDescendant = case _ of
@@ -82,7 +74,8 @@ parentInfluence { parentReach: Pixels reach } (Pixels travel)
       initialParentInfluence * reach * (1.0 - e) / ((1.0 + e) * travel)
 
 branchForces ::
-  MotionSettings -> Distance ->
+  MotionSettings ->
+  Distance ->
   { shortening :: Number, repulsion :: Number, distanceMin :: Distance, distanceMax :: Distance }
 branchForces { fullSwingDistance: Pixels scale, repulsion } (Pixels travel) =
   let
@@ -103,21 +96,8 @@ linkStrength { restLength: Pixels rest, currentLength: Pixels current } =
   in
     if current < rest then compression * current / rest else tension
 
-relaxedLinkScale :: Number
-relaxedLinkScale = 0.7
-
-returnLinkScale :: Progress -> Number
-returnLinkScale (Progress progress) =
-  let
-    restoreBy = 0.25
-  in
-    relaxedLinkScale * min 1.0 (progress / restoreBy)
-
 separation :: { padding :: Distance, maxPush :: Number, multiplier :: Number }
 separation = { padding: Pixels 8.0, maxPush: 0.45, multiplier: 3.4 }
-
-velocitySmoothing :: Milliseconds
-velocitySmoothing = Milliseconds 34.0
 
 spring :: Milliseconds -> Relation -> { retention :: Number, strength :: Number }
 spring (Milliseconds elapsed) role =
@@ -140,16 +120,6 @@ spring (Milliseconds elapsed) role =
       Descendant _ -> activeStrength
   in
     { retention, strength: strength * rate * elapsed * (1.0 - retention) }
-
-glide :: Milliseconds -> Velocity -> Offset
-glide (Milliseconds elapsed) velocity@(Velocity v) =
-  let
-    decayTime = 50.0
-    maxSpeed = 1.2
-    travel = elapsed * exp (-elapsed / decayTime)
-    scale = travel / max 1.0 (speed velocity / maxSpeed)
-  in
-    Offset { x: v.x * scale, y: v.y * scale }
 
 settlingDuration :: Distance -> Milliseconds
 settlingDuration (Pixels travel) =

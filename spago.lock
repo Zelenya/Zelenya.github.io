@@ -9,6 +9,7 @@
             "datetime",
             "effect",
             "foldable-traversable",
+            "functions",
             "hylograph-forces",
             "hylograph-selection",
             "hylograph-transitions",

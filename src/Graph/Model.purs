@@ -9,7 +9,7 @@ module Graph.Model
   , nodes
   , describe
   , mainConnections
-  , alternativeConnections
+  , alternativeParents
   , createsCycle
   )
   where
@@ -140,10 +140,6 @@ mainConnections :: Array Connection
 mainConnections = Array.mapMaybe mainConnection nodes
   where
   mainConnection child = (describe child).mainParent <#> \parent -> { parent, child }
-
-alternativeConnections :: Array Connection
-alternativeConnections = nodes >>= \child -> alternativeParents child <#> \parent ->
-  { parent, child }
 
 alternativeParents :: Node -> Array Node
 alternativeParents = case _ of

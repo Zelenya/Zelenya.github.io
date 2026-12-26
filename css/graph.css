@@ -68,10 +68,9 @@ li {
   top: var(--y);
 }
 
-a {
+a, .care button {
   position: absolute;
   inset: -22px;
-  scroll-margin-block: 60px;
   color: inherit;
   text-decoration: none;
 }
@@ -121,16 +120,24 @@ li::before {
   }
 }
 
-a:focus-visible {
+li:focus-visible, a:focus-visible, .care button:focus-visible {
   outline: none;
 }
 
-a:focus-visible .label {
-  text-decoration: none;
-  outline: 2px solid var(--cream);
-  outline-offset: 3px;
-  box-shadow: 0 0 0 7px var(--navy);
-  border-radius: .12em;
+li:is(:focus-visible, :has(:focus-visible))::after {
+  content: "";
+  position: absolute;
+  translate: -50% -50%;
+  width: calc(var(--diameter) + 10px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 2px solid var(--cream);
+  box-shadow: 0 0 0 2px var(--navy);
+  pointer-events: none;
+}
+
+.care:has(:focus-visible)::after {
+  width: calc(var(--diameter) + 16px);
 }
 
 .major {
@@ -301,10 +308,21 @@ small {
 }
 /* A link's padding must never cover the visible text of its neighbour */
 main:not(.moving) .label { z-index: 1; }
-.moving .label { transform: var(--label-adjustment, none); }
+.interactive .label { transform: var(--label-adjustment, none); }
+.wave .mark { scale: var(--lift); }
+.wave .mark::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  inset: var(--wake);
+  border: 1.4px solid var(--pink);
+  border-radius: 50%;
+  opacity: var(--wave);
+}
+.project.wave .mark::before { border-color: var(--cream); }
 .moving li { z-index: var(--layer, 0); }
 /* Leave the empty corners of a label clear for passing connections */
-.moving .label::before {
+:is(.moving, .rearranged) .label::before {
   content: "";
   position: absolute;
   inset: .14em -.08em .09em;
@@ -317,11 +335,52 @@ main:not(.moving) .label { z-index: 1; }
 .moving :is(.mark, .label) { opacity: var(--visibility, 1); }
 .moving line { stroke-opacity: var(--visibility, 1); }
 .moving li.covered .label { pointer-events: none; }
-.moving li:has(a:focus-visible) { z-index: 4; }
-.moving a:focus-visible :is(.mark, .label) { opacity: 1; }
+.moving li:is(:focus-visible, :has(:focus-visible)) { z-index: 4; }
+.moving li:is(:focus-visible, :has(:focus-visible)) :is(.mark, .label) { opacity: 1; }
 @media (prefers-reduced-motion: no-preference) {
   .moving :is(.mark, .label) { transition: opacity 95ms ease-out; }
   .moving line { transition: stroke-opacity 95ms ease-out; }
   .moving .crowded :is(.mark, .label), .moving line.crowded { transition-delay: 100ms; }
 }
 .interactive .held, .interactive .held a { cursor: grabbing; }
+
+li[tabindex], a, .care button { scroll-margin-block: 68px; }
+
+.care button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  cursor: default;
+}
+
+.rearranged .care button { cursor: pointer; }
+.rearranged .care button:hover .mark { outline: 2px solid var(--cream); outline-offset: 6px; }
+
+.announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.available .mark {
+  outline: 1.5px dashed var(--cream);
+  outline-offset: 5px;
+}
+
+.care.available .mark { outline-offset: 9px; }
+
+.moving .destination .mark {
+  outline: 3px solid var(--cream);
+  outline-offset: 9px;
+}
+
+.moving line.joining {
+  stroke: var(--pink);
+  stroke-width: 2.5;
+  stroke-dasharray: none;
+  opacity: 1;
+  stroke-opacity: 1;
+}

@@ -48,8 +48,8 @@ elapsedSince start now = Milliseconds (now - start)
 initialFrameDuration :: Milliseconds
 initialFrameDuration = Milliseconds 16.0
 
-touchTremorDelay :: Milliseconds
-touchTremorDelay = Milliseconds 60.0
+tremorDelay :: Milliseconds
+tremorDelay = Milliseconds 60.0
 
 isTouch :: PointerType -> Boolean
 isTouch = case _ of
@@ -108,31 +108,62 @@ shouldMove :: Press -> Drag -> Position -> Timestamp -> Boolean
 shouldMove press drag position now =
   let
     tremor = isTouch press.input
-      && elapsedSince drag.lastMovedAt now >= touchTremorDelay
+      && elapsedSince drag.lastMovedAt now
+      >= tremorDelay
       && withinMovementTolerance drag.anchor position
   in
     position /= drag.position && not tremor
 
-trackMovement :: Drag -> Timestamp -> Distance -> Drag
+trackMovement ::
+  Drag ->
+  Timestamp ->
+  Distance ->
+  { movement :: Drag
+  , elapsed :: Milliseconds
+  , stationaryFor :: Milliseconds
+  , paused :: Boolean
+  , resuming :: Boolean
+  }
 trackMovement drag now scrollY =
   let
     tracking = drag { lastFrameAt = now, scrollY = scrollY }
+    -- Reset the anchor only once per pause so slow movements still add up
+    reachedRest = elapsedSince drag.lastMovedAt drag.lastFrameAt
+      < tremorDelay
+      && elapsedSince drag.lastMovedAt now
+      >= tremorDelay
+    next
+      | scrollY /= drag.scrollY || not (withinMovementTolerance drag.anchor drag.position) =
+        tracking { anchor = drag.position, lastMovedAt = now }
+      | reachedRest = tracking { anchor = drag.position }
+      | otherwise = tracking
+    pauseAfter = Milliseconds 36.0
+    stationaryFor = elapsedSince next.lastMovedAt now
+    paused = stationaryFor >= pauseAfter
+    resuming = elapsedSince drag.lastMovedAt now >= pauseAfter && not paused
+    elapsed = elapsedSince drag.lastFrameAt now
   in
-    if scrollY == drag.scrollY && withinMovementTolerance drag.anchor drag.position
-    then tracking
-    else tracking { anchor = drag.position, lastMovedAt = now }
+    { movement: next
+    , elapsed: if resuming then min elapsed initialFrameDuration else elapsed
+    , stationaryFor
+    , paused
+    , resuming
+    }
 
 -- Starting near the edge alone shouldn't scroll the page
 autoScroll ::
-  Press -> { height :: Distance, position :: Position, elapsed :: Milliseconds } -> Distance
-autoScroll press { height: Pixels height, position: Position position, elapsed } =
-  Pixels movement
+  Press -> Drag -> { now :: Timestamp, height :: Distance, previewing :: Boolean } -> Distance
+autoScroll press drag { now, height: Pixels height, previewing } =
+  -- Give a finger time to release a target as it scrolls into reach
+  Pixels $ if previewing then movement * 0.45 else movement
   where
+  Position position = drag.position
+  elapsed = elapsedSince drag.lastFrameAt now
   maxZoneHeight = 68.0
   zoneFraction = 0.12
   maxSpeed = 0.58
   maxFrameTime = Milliseconds 34.0
-  Milliseconds frameTime = clamp (Milliseconds 0.0) maxFrameTime elapsed
+  Milliseconds frameTime = clamp (Milliseconds 0.1) maxFrameTime elapsed
   Position start = press.start
   DragThreshold (Pixels limit) = dragThreshold press.input
   travel = position.y - start.y

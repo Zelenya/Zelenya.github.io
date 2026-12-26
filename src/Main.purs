@@ -23,7 +23,11 @@ import Hylograph.HATS.InterpreterTick (rerender)
 
 main :: Effect Unit
 main = void $ rerender "main" $ siblings
-  [ connections "desktop" desktop, connections "mobile" mobile, elem Ul [] (map renderNode nodes) ]
+  [ connections "desktop" desktop
+  , connections "mobile" mobile
+  , elem Ul [] (map renderNode nodes)
+  , elem Div [ F.class_ "announcement", F.attr "role" "status" ] []
+  ]
 
 connections :: String -> Layout -> Tree
 connections name layout = elem SVG
@@ -62,10 +66,8 @@ renderNode node =
     small = mobile.target node
     Position largePosition = large.position
     Position smallPosition = small.position
-    major = if info.mainParent == Just Care then " major" else ""
-    classes kind = kind
-      <> major
-      <> " desktop-"
+    classes kind = (if kind == "" then "" else kind <> " ")
+      <> "desktop-"
       <> sideName large.labelSide
       <> " mobile-"
       <> sideName small.labelSide
@@ -91,9 +93,13 @@ renderNode node =
         item kind [ elem Anchor ([ F.attr "href" url ] <> target) (content []) ]
   in
     case info.kind of
-      CareRoot -> item "care" (content [])
+      CareRoot -> item "care"
+        [ elem Button
+            [ F.attr "type" "button", F.attr "aria-label" "Care — reset connections", F.attr "disabled" "" ]
+            (content [])
+        ]
       Contact -> item "contact" (content [])
-      Concept -> item "concept" (content [])
+      Concept -> item (if info.mainParent == Just Care then "major" else "") (content [])
       Project ComingSoon ->
         item "project soon" (content [ elem Small [ F.attr "textContent" "Coming soon" ] [] ])
       Project (Published url) -> linked "project" url

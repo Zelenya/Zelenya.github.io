@@ -1,1 +1,1 @@
-export const setStyleProperty = (element, name, value) => element.style.setProperty(name, value)
+export const setStylePropertyImpl = (element, name, value) => element.style.setProperty(name, value)
