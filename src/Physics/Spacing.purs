@@ -1,9 +1,5 @@
 module Physics.Spacing
-  ( Rectangle
-  , axisGap
-  , rectangleGap
-  , Measured
-  , Placement
+  ( Placement
   , Located
   , locate
   , ConnectionPreview
@@ -19,7 +15,6 @@ module Physics.Spacing
   , noAdjustment
   , fitLabel
   , labelPadding
-  , NodeBounds
   , placements
   )
   where
@@ -29,25 +24,20 @@ import Prelude
 import Data.Array as Array
 import Data.Foldable (foldl, minimumBy)
 import Data.Maybe (Maybe(..), fromMaybe)
-import Data.Number (abs, sqrt)
+import Data.Number (abs)
 import Data.Time.Duration (Milliseconds)
 import Data.Traversable (mapAccumR)
 import Graph.Geometry
-  (Distance(..), Offset(..), Position(..), addOffsets, distance, offsetFrom, translate, zeroOffset)
-import Graph.Layout (Viewport(..))
+  ( Distance(..), NodeBounds, Offset(..), Position(..), Rectangle
+  , addOffsets, distance, offsetFrom, rectangleGap, translate, zeroOffset
+  )
+import Graph.Layout (Measured, Viewport(..))
 import Graph.Model (ConnectionKind(..), Node)
 import Physics.Motion (Relation(..), isDescendant)
 import Physics.Ripple as Ripple
 
-type Rectangle = { center :: Position, halfWidth :: Number, halfHeight :: Number }
-
 labelPadding :: Number
 labelPadding = 1.0
-
-type NodeBounds =
-  { marker :: Position, radius :: Number, label :: Rectangle, footprint :: Rectangle }
-
-type Measured = { node :: Node, bounds :: NodeBounds }
 
 data Visibility = NoDelay Number | Crowded
   derive (Eq)
@@ -128,7 +118,7 @@ labelAxes area home movement =
     then { slideAxis: x, inwardAxis: y, slideHorizontally: true }
     else { slideAxis: y, inwardAxis: x, slideHorizontally: false }
 
--- Remember the side chosen on approach so reversing by a pixel cannot flip the text
+-- Keep the label on the same side through small reversals
 fitLabel :: forall r. Area r -> NodeBounds -> LabelAdjustment -> Offset -> LabelAdjustment
 fitLabel area home previous movement
   | movement == zeroOffset = noAdjustment
@@ -146,7 +136,7 @@ fitLabel area home previous movement
           Straight -> if moreSpaceBefore slideAxis then TowardStart else TowardEnd
           TowardStart -> TowardStart
           TowardEnd -> TowardEnd
-      -- Slide along the edge first and turn inward only when running out of room
+      -- Slide along the edge before turning inward at a corner
       sign = case direction of
         Straight -> 0.0
         TowardStart -> -1.0
@@ -176,37 +166,12 @@ type Body r =
   | r
   }
 
--- Negative gaps mean the rectangles overlap on that axis
-axisGaps :: Rectangle -> Rectangle -> { x :: Number, y :: Number }
-axisGaps a b =
-  let
-    Offset { x, y } = offsetFrom a.center b.center
-  in
-    { x: abs x - a.halfWidth - b.halfWidth, y: abs y - a.halfHeight - b.halfHeight }
-
--- Branch placement needs the full clearance on at least one axis
-axisGap :: Rectangle -> Rectangle -> Number
-axisGap a b =
-  let
-    { x, y } = axisGaps a b
-  in
-    if x > y then x else y
-
--- Fading and hit testing also account for the diagonal distance between corners
-rectangleGap :: Rectangle -> Rectangle -> Number
-rectangleGap a b =
-  let
-    { x, y } = axisGaps a b
-  in
-    if x > 0.0 && y > 0.0 then sqrt (x * x + y * y) else max x y
-
--- Resolve occlusion front to back, then return placements in measurement order
--- The stable layer sort breaks ties in DOM paint order
+-- A stable sort preserves DOM paint order within each layer
 placements :: forall r. Milliseconds -> Array (Body r) -> Array Placement
-placements now bodies = map _.placement $ Array.sortBy (comparing _.index) placed
+placements now bodies = map _.placement $ Array.sortWith _.index placed
   where
   indexed = Array.mapWithIndex (\index body -> { index, body, layer: layer body }) bodies
-  placed = (mapAccumR place [] (Array.sortBy (comparing _.layer) indexed)).value
+  placed = (mapAccumR place [] (Array.sortWith _.layer indexed)).value
   layer body = case body.relation of
     Held -> 4
     Descendant _ -> 2

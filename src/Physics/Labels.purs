@@ -5,6 +5,7 @@ import Prelude
 import Data.Number (abs)
 import Graph.Geometry
   ( Distance(..)
+  , NodeBounds
   , Offset(..)
   , Position(..)
   , addOffsets
@@ -15,7 +16,7 @@ import Graph.Geometry
   , zeroOffset
   )
 import Hylograph.Forces.Contain as Contain
-import Physics.Spacing (LabelAdjustment, NodeBounds, labelPadding)
+import Physics.Spacing (LabelAdjustment, labelPadding)
 
 type LabelState r =
   { home :: NodeBounds

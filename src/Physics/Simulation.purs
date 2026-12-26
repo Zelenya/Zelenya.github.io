@@ -35,6 +35,7 @@ import Effect.Uncurried (runEffectFn3)
 import Graph.Connections (Connections, parentOf)
 import Graph.Geometry
   ( Distance(..)
+  , NodeBounds
   , Offset(..)
   , Position(..)
   , Velocity(..)
@@ -47,7 +48,7 @@ import Graph.Geometry
   , translate
   , zeroOffset
   )
-import Graph.Layout (Viewport)
+import Graph.Layout (Measured, Viewport)
 import Graph.Model (Node(..))
 import Hylograph.Forces.Contain as Contain
 import Hylograph.Forces.Link as Link
@@ -61,7 +62,7 @@ import Physics.Labels as Labels
 import Physics.Magnet as Magnet
 import Physics.Motion as Motion
 import Physics.Ripple as Ripple
-import Physics.Spacing (Measured, NodeBounds, Placement)
+import Physics.Spacing (Placement)
 import Physics.Spacing as Spacing
 
 type Environment =
@@ -239,8 +240,7 @@ tickHover (World world) now =
 rippling :: World -> Boolean
 rippling (World world) = Array.any (Ripple.active <<< _.wave) world.displayed
 
--- Apply ripples after the spring simulation so they can't change the branch motion
--- The label already moves with the dot, so subtract that motion before adding its lag
+-- Keep ripples out of the springs and count the dot's motion only once
 visible :: World -> Array NodeState
 visible (World world) = map (applyWave world.region world.paintedAt) world.displayed
 
@@ -262,7 +262,7 @@ applyWave region now body = case body.wave of
 placements :: World -> Array Placement
 placements simulation@(World world) = Spacing.placements world.paintedAt (visible simulation)
 
--- Follow the latest position once per frame, even when several pointer events arrive
+-- Several pointer events can land in one frame
 paint :: Milliseconds -> World -> World
 paint now@(Milliseconds time) simulation@(World world) = case world.pending of
   Nothing -> simulation
@@ -349,7 +349,7 @@ drag simulation@(World world) { elapsed, pointer, still, target }
     in
       advance next elapsed pull
 
--- For reduced motion and small movements during a pause, only the held dot follows the pointer
+-- Move only the held dot during a pause or with reduced motion
 nudge :: World -> Offset -> Milliseconds -> World
 nudge (World world) pointer still =
   let
@@ -403,7 +403,7 @@ release target simulation@(World world) =
 returning :: World -> Boolean
 returning (World world) = isJust world.interrupted
 
--- Unrelated nodes keep their original return clock, even while the new drag is still
+-- Other branches keep settling even if the new drag pauses
 continueReturn :: Milliseconds -> World -> World
 continueReturn (Milliseconds now) simulation@(World world) = case world.interrupted of
   Nothing -> simulation

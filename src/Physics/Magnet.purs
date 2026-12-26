@@ -5,10 +5,10 @@ import Prelude
 import Data.Array as Array
 import Data.Foldable (minimumBy)
 import Data.Maybe (Maybe(..))
-import Graph.Geometry (Distance(..), Position, distance, offsetFrom, scale, translate)
+import Graph.Geometry (Distance(..), Position, distance, offsetFrom, rectangleGap, scale, translate)
 import Graph.Layout (Viewport(..))
 import Graph.Model (Node(..))
-import Physics.Spacing (Located, rectangleGap)
+import Physics.Spacing (Located)
 
 type Drag =
   { viewport :: Viewport

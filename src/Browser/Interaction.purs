@@ -21,10 +21,10 @@ import Graph.Geometry (Distance(..), Position(..), distance)
 import Graph.Layout (Viewport(..))
 import Graph.Model (Node(Care), describe, nodes)
 import Hylograph.Transition.RAF as RAF
-import Physics.BranchLayout (Reconnection)
 import Physics.Magnet as Magnet
 import Physics.Simulation as Sim
 import Physics.Spacing as Spacing
+import Random.LCG (randomSeed)
 import Web.DOM.Element (Element)
 import Web.DOM.Element as Element
 import Web.DOM.ParentNode (QuerySelector(..), querySelector)
@@ -45,7 +45,7 @@ import Web.UIEvent.MouseEvent as Mouse
 
 type BrowserSnapshot = { now :: RAF.Timestamp, height :: Distance, scrollY :: Distance }
 
-type ApplyConnections = Connections -> Maybe Reconnection -> Sim.World -> Effect Unit
+type ApplyConnections = Connections -> Sim.World -> Effect Unit
 
 type ControllerConfig =
   { window :: Window.Window
@@ -58,7 +58,8 @@ type ControllerConfig =
   }
 
 type Handlers =
-  { down :: Node -> Press -> Effect Boolean
+  { view :: View.View
+  , down :: Node -> Press -> Effect Boolean
   , hover :: Position -> BrowserSnapshot -> Effect Unit
   , leave :: Effect Unit
   , move :: Pointer.PointerId -> Position -> BrowserSnapshot -> Effect Unit
@@ -117,6 +118,7 @@ start = do
 
 installListeners :: Window.Window -> Element -> Effect Unit
 installListeners win canvas = do
+  seed <- randomSeed
   activeHandlers <- Ref.new Nothing
   connectionsRef <- Ref.new original
   -- A resize can replace the controller before the click arrives
@@ -126,27 +128,28 @@ installListeners win canvas = do
     graph = Element.toEventTarget canvas
     withActive action = Ref.read activeHandlers >>= flip for_ action
     rebuild settings@{ mobile, reduced } previous = do
-      withActive _.dispose
+      prior <- Ref.read activeHandlers
+      for_ prior _.dispose
       let
         viewport = if mobile then Mobile else Desktop
-        applyConnections connections reconnection world = do
+        applyConnections connections world = do
           Ref.write connections connectionsRef
-          rebuild settings (Just { reconnection, world })
+          rebuild settings (Just world)
       connections <- Ref.read connectionsRef
       initialScroll <- Pixels <$> Window.scrollY win
-      measured <-
-        View.createView canvas { viewport, reduced } connections (previous >>= _.reconnection)
+      measured <- View.createView canvas { viewport, reduced, seed, prior: _.view <$> prior } connections
       handlers <- for measured \view -> createHandlers
         { window: win
         , suppressClick
         , connections
         , applyConnections
-        , previous: map _.world previous
+        , previous
         , initialScroll
         , view
         }
       Ref.write handlers activeHandlers
       View.setClass canvas "interactive" (isJust handlers)
+      withActive \next -> next.view.keyboardFocus >>= flip for_ next.reveal
     on target kind handle = do
       listener <- Target.eventListener handle
       Target.addEventListener kind listener false target
@@ -211,9 +214,7 @@ installListeners win canvas = do
             _ -> Nothing
         for_ direction \step -> eventNode event \_ node -> withActive \handlers -> do
           changed <- handlers.cycle node step
-          when changed do
-            Event.preventDefault event
-            withActive (\next -> next.reveal node)
+          when changed $ Event.preventDefault event
   on graph click \event -> eventNode event \_ node -> when (node == Care) (withActive _.resetGraph)
   scroll <- Target.eventListener \_ -> withActive \handlers ->
     readBrowserSnapshot win >>= handlers.scrolled
@@ -233,7 +234,7 @@ createHandlers config = do
     { window: win, suppressClick, connections, applyConnections, previous, view } = config
     Pixels initialScroll = config.initialScroll
     environment = view.environment
-    home = Sim.prepare environment view.nodeBounds
+    home = Sim.prepare environment view.layout.bounds
     idle = { phase: Idle, world: home }
   previousPointer <- Ref.new Nothing
   state <- Ref.new idle
@@ -309,7 +310,7 @@ createHandlers config = do
           | Array.null branch.availableParents = Nothing
           | otherwise =
             let
-              items = Spacing.locate view.nodeBounds placements
+              items = Spacing.locate view.layout.bounds placements
               intent =
                 { viewport: environment.viewport
                 , pointer: localPoint movement.position movement.scrollY
@@ -410,7 +411,7 @@ createHandlers config = do
       Nothing -> pure false
       Just next -> do
         view.announce ((describe child).label <> " connected to " <> (describe parent).label)
-        applyConnections next (Just { child, previous: view.nodeBounds }) world
+        applyConnections next world
         pure true
     worldForReconnection = do
       { phase, world } <- Ref.read state
@@ -425,7 +426,7 @@ createHandlers config = do
         changeParent =
           (\world -> connect world child) <$> available <*> cycleParent connections child step
       fromMaybe (pure false) changeParent
-    reveal node = for_ (Array.find (\n -> n.node == node) view.nodeBounds) \{ bounds } -> do
+    reveal node = for_ (Array.find (\n -> n.node == node) view.layout.bounds) \{ bounds } -> do
       height <- Int.toNumber <$> Window.innerHeight win
       scrollY <- Window.scrollY win
       let
@@ -441,7 +442,7 @@ createHandlers config = do
       available <- worldForReconnection
       for_ available \world -> do
         view.announce "Original connections restored"
-        applyConnections original Nothing world
+        applyConnections original world
     finish reason id now = do
       { phase, world } <- Ref.read state
       let
@@ -517,7 +518,7 @@ createHandlers config = do
         Idle -> pure unit
         Dragging _ -> pure unit
         Settling _ -> pure unit
-      view.restore
+      view.rest
   case previous of
     Nothing -> reset
     Just _
@@ -530,4 +531,4 @@ createHandlers config = do
       view.beginReturn
       render (Settling settling) world
       requestFrame
-  pure { down, hover, leave, move, finish, scrolled, cycle, reveal, resetGraph, dispose }
+  pure { view, down, hover, leave, move, finish, scrolled, cycle, reveal, resetGraph, dispose }

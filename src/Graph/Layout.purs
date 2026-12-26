@@ -1,86 +1,163 @@
-module Graph.Layout (LabelSide(..), Viewport(..), Target, Layout, desktop, mobile) where
+module Graph.Layout
+  ( Viewport(..)
+  , Canvas
+  , Measured
+  , LayoutRegion
+  , inContactGroup
+  , regionFor
+  , branchSize
+  , initialPositions
+  ) where
 
 import Prelude
 
-import Graph.Geometry (Position(..))
-import Graph.Model (Node(..))
-
-data LabelSide = Above | Below | OnLeft | OnRight
+import Control.Monad.State (State, evalState, get, modify_)
+import Data.Array as Array
+import Data.Int (toNumber)
+import Data.Maybe (Maybe(..))
+import Data.Number (abs, pi)
+import Data.Traversable (for)
+import Graph.Connections (Connections, lineage, parentOf)
+import Graph.Geometry (NodeBounds, Offset(..), Position(..), Radians(..), unitVector)
+import Graph.Model (Node(..), nodes)
+import Random.LCG (Seed, lcgM, lcgNext, unSeed)
 
 data Viewport = Desktop | Mobile
   derive (Eq)
 
-type Target = { position :: Position, labelSide :: LabelSide }
+type Canvas = { width :: Number, height :: Number, viewport :: Viewport }
 
-type Layout = { width :: Number, height :: Number, target :: Node -> Target }
+type Measured = { node :: Node, bounds :: NodeBounds }
 
-at :: Number -> Number -> LabelSide -> Target
-at x y labelSide = { position: Position { x, y }, labelSide }
+type LayoutRegion = { viewport :: Viewport, width :: Number, top :: Number, bottom :: Number }
 
-desktop :: Layout
-desktop = { width: 1440.0, height: 860.0, target }
-  where
-  target = case _ of
-    Care -> at 720.0 430.0 Above
-    Design -> at 570.0 371.0 Below
-    StiltHouse -> at 612.0 222.0 Above
-    Art -> at 438.0 298.0 Above
-    Illustration -> at 292.0 258.0 Above
-    ComicBook -> at 233.0 377.0 OnLeft
-    Instagram -> at 188.0 199.0 OnLeft
-    Behance -> at 179.0 267.0 OnLeft
-    JustDraw -> at 418.0 147.0 OnRight
-    Movies -> at 358.0 419.0 Below
-    Gardening -> at 764.0 587.0 OnLeft
-    Water -> at 728.0 721.0 OnRight
-    Play -> at 568.0 520.0 OnLeft
-    JobHunt -> at 485.0 651.0 Below
-    Engineering -> at 887.0 405.0 Below
-    DevEx -> at 873.0 233.0 Above
-    GitHub -> at 762.0 281.0 Above
-    Writing -> at 996.0 272.0 OnRight
-    DevTo -> at 1073.0 166.0 OnRight
-    FunctionalProgramming -> at 1044.0 414.0 Below
-    Course -> at 1161.0 302.0 OnRight
-    AlphabetBook -> at 1190.0 390.0 OnRight
-    Teaching -> at 972.0 568.0 OnLeft
-    ImpurePics -> at 1072.0 656.0 Below
-    YouTube -> at 1204.0 631.0 OnRight
-    Jay -> at 196.0 637.0 OnLeft
-    Email -> at 269.0 566.0 OnRight
-    LinkedIn -> at 295.0 654.0 OnRight
-    CV -> at 232.0 732.0 OnRight
+inContactGroup :: Connections -> Node -> Boolean
+inContactGroup connections node = node == Jay || parentOf connections node == Just Jay
 
-mobile :: Layout
-mobile = { width: 390.0, height: 1340.0, target }
-  where
-  target = case _ of
-    Care -> at 195.0 670.0 OnLeft
-    Design -> at 136.0 480.0 OnLeft
-    StiltHouse -> at 228.0 393.0 OnRight
-    Art -> at 136.0 317.0 OnRight
-    Illustration -> at 210.0 209.0 OnRight
-    ComicBook -> at 278.0 296.0 Below
-    Instagram -> at 100.0 103.0 Above
-    Behance -> at 324.0 106.0 Above
-    JustDraw -> at 70.0 190.0 Above
-    Movies -> at 49.0 392.0 Below
-    Gardening -> at 137.0 589.0 OnLeft
-    Water -> at 60.0 518.0 Below
-    Play -> at 286.0 572.0 OnRight
-    JobHunt -> at 338.0 475.0 OnLeft
-    Engineering -> at 230.0 795.0 OnRight
-    DevEx -> at 108.0 749.0 OnLeft
-    GitHub -> at 290.0 665.0 Above
-    Writing -> at 123.0 864.0 OnLeft
-    DevTo -> at 72.0 950.0 Below
-    FunctionalProgramming -> at 230.0 936.0 OnRight
-    Course -> at 123.0 995.0 Below
-    AlphabetBook -> at 285.0 1042.0 Below
-    Teaching -> at 189.0 1060.0 OnLeft
-    ImpurePics -> at 151.0 1127.0 OnLeft
-    YouTube -> at 242.0 1136.0 OnRight
-    Jay -> at 195.0 1230.0 Above
-    Email -> at 84.0 1269.0 Below
-    LinkedIn -> at 195.0 1287.0 Below
-    CV -> at 306.0 1269.0 Below
+contactRegion :: Number -> { greeting :: Number, bottom :: Number }
+contactRegion height =
+  let
+    contactShare = 0.13
+    greetingShare = 0.36
+    bottom = height * contactShare
+  in
+    { greeting: bottom * greetingShare, bottom }
+
+regionFor :: Canvas -> Connections -> Node -> LayoutRegion
+regionFor { viewport, width, height } connections node =
+  let
+    full = { viewport, width, top: 0.0, bottom: height }
+    { greeting, bottom } = contactRegion height
+  in
+    case viewport of
+      Desktop -> full
+      Mobile | node == Jay -> full { bottom = bottom }
+      Mobile | inContactGroup connections node -> full { top = greeting, bottom = bottom }
+      Mobile -> full { top = bottom }
+
+branchSize :: Connections -> Node -> Int
+branchSize connections =
+  let
+    paths = map (lineage connections) nodes
+  in
+    \node -> Array.length $ Array.filter (Array.elem node) paths
+
+type Variation =
+  { order :: Array Node
+  , axis :: Radians
+  , handedness :: Number
+  , skew :: Int -> Radians
+  , contact :: Position
+  }
+
+sample :: State Seed Number
+sample = do
+  seed <- get
+  modify_ lcgNext
+  pure $ toNumber (unSeed seed) / toNumber lcgM
+
+variation :: Canvas -> State Seed Variation
+variation { width, height, viewport } = do
+  ranked <- for nodes \node -> do
+    rank <- sample
+    pure { node, rank }
+  let
+    tiltRange = if viewport == Mobile then 1.1 else 1.6
+    skewRange = 0.8
+    centered range = (\n -> (n - 0.5) * range) <$> sample
+    choose a b = (\n -> if n < 0.5 then a else b) <$> sample
+  tilt <- centered tiltRange
+  handedness <- choose 1.0 (-1.0)
+  rotation <- choose 0.0 pi
+  contactOffset <- (\n -> 0.30 + 0.07 * n) <$> sample
+  firstSkew <- centered skewRange
+  secondSkew <- centered skewRange
+  contactDepth <- (\n -> 0.78 + 0.08 * n) <$> sample
+  let
+    longAxis = if height > width then pi / 2.0 else 0.0
+    axis = Radians $ longAxis + tilt + rotation
+    skew index
+      | index < 2 = Radians 0.0
+      | index == 2 || viewport == Mobile = Radians firstSkew
+      | otherwise = Radians secondSkew
+    contact = case viewport of
+      Mobile -> Position { x: width / 2.0, y: (contactRegion height).greeting }
+      Desktop ->
+        let
+          -- Use the corner opposite the branch that grows downwards
+          Offset direction = unitVector axis
+          side = if direction.y * direction.x > 0.0 then -1.0 else 1.0
+        in
+          Position { x: width * (0.5 + side * contactOffset), y: height * contactDepth }
+  pure
+    { order: map _.node $ Array.sortWith _.rank ranked
+    , axis
+    , handedness
+    , skew
+    , contact
+    }
+
+-- Start the largest branches opposite each other on the long axis
+initialPositions :: Seed -> Canvas -> Connections -> Array { node :: Node, marker :: Position }
+initialPositions seed canvas@{ width, height, viewport } connections =
+  let
+    { order, axis, handedness, skew, contact } = evalState (variation canvas) seed
+    subtreeSize = branchSize connections
+    isDominantBranch node = subtreeSize node * 2 > Array.length nodes
+    children parent = Array.sortBy (flip $ comparing subtreeSize) $
+      Array.filter (\node -> parentOf connections node == Just parent) order
+    horizontalReach = 0.17
+    verticalReach = if viewport == Mobile then 0.115 else 0.18
+    dominantReach = 0.45
+    branchSpread fraction = fraction * 1.28 * pi
+    placeBranch node marker@(Position p) (Radians direction) =
+      let
+        branch = children node
+        count = toNumber (Array.length branch)
+        slot index = toNumber (index `mod` 2) + toNumber (index / 2) * 2.0 / count
+        around index _ =
+          let
+            Radians offset = skew index
+          in
+            Radians $ direction + handedness * slot index * pi + offset
+        outward index _ = Radians $ direction + branchSpread (handedness * ((toNumber index + 0.5) / count - 0.5))
+        deviation (Radians angle) = abs (angle - direction)
+        -- Give the largest subtree the most outward direction
+        angles
+          | isDominantBranch node = Array.mapWithIndex around branch
+          | otherwise = Array.sortWith deviation $ Array.mapWithIndex outward branch
+        placeChild angle child =
+          let
+            Offset ray = unitVector angle
+            reach = if isDominantBranch child then dominantReach else 1.0
+            point = Position
+              { x: p.x + reach * width * horizontalReach * ray.x
+              , y: p.y + reach * (height * verticalReach) * ray.y
+              }
+          in
+            placeBranch child point angle
+      in
+        Array.cons { node, marker } $ Array.concat $ Array.zipWith placeChild angles branch
+    center = Position { x: width / 2.0, y: height / 2.0 }
+  in
+    placeBranch Care center axis <> placeBranch Jay contact (Radians $ pi / 2.0)

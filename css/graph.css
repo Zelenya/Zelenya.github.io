@@ -62,10 +62,9 @@ ul {
 
 li {
   --diameter: .77em;
-  --gap: calc(var(--diameter) / 2 + var(--space, 10px));
   position: absolute;
-  left: var(--x);
-  top: var(--y);
+  left: 50%;
+  top: 50%;
 }
 
 a, .care button {
@@ -106,6 +105,7 @@ li::before {
 }
 
 .label {
+  translate: calc(-50% + var(--label-x, 0px)) calc(-50% + var(--label-y, 0px));
   width: max-content;
   letter-spacing: -.015em;
   word-spacing: .025em;
@@ -153,7 +153,6 @@ li:is(:focus-visible, :has(:focus-visible))::after {
 
 .care {
   --diameter: 1.5em;
-  --gap: .98em;
   color: var(--pink);
 }
 
@@ -211,7 +210,6 @@ small {
 
 .link {
   --diameter: .65em;
-  --space: 9px;
   color: var(--lilac);
 }
 
@@ -232,48 +230,17 @@ small {
   letter-spacing: -.02em;
 }
 
-#eng .label, #fp .label { width: min-content; }
-#book .label { width: 7em; }
-
-@media (width > 820px) {
-  .mobile { display: none; }
-  .desktop-left .label { translate: calc(-100% - var(--gap)) -50%; text-align: right; }
-  .desktop-right .label { translate: var(--gap) -50%; text-align: left; }
-  .desktop-above .label { translate: -50% calc(-100% - var(--gap)); }
-  .desktop-below .label { translate: -50% var(--gap); }
-  #design .label { translate: -80% var(--gap); }
-  #fp .label { translate: 3px var(--gap); text-align: left; }
-  #ill .label { translate: -9% calc(-100% - var(--gap)); }
-  #art .label { translate: 6px calc(-100% - var(--gap)); }
-  #writing { --space: 13px; }
-}
-
-@media (820px < width < 1180px) {
-  #game .label { width: 5em; }
-}
-
 @media (820px < width < 960px) {
   .contact .label { width: 4em; }
 }
 
 @media (width <= 820px) {
   body { font-size: clamp(15px, 4.4vw, 19px); }
-  main { width: min(100%, 520px); height: 1340px; }
-  .desktop { display: none; }
-  li { left: var(--mx); top: var(--my); }
-  .mobile-left .label { translate: calc(-100% - var(--gap)) -50%; text-align: right; }
-  .mobile-right .label { translate: var(--gap) -50%; text-align: left; }
-  .mobile-above .label { translate: -50% calc(-100% - var(--gap)); }
-  .mobile-below .label { translate: -50% var(--gap); }
+  main { width: min(100%, 520px); height: clamp(1280px, 184svh, 1340px); }
   .major .label { font-size: clamp(18px, 5.4vw, 23px); }
   .care .label { font-size: clamp(26px, 7.2vw, 31px); }
   .project .label { font-size: clamp(15px, 4.1vw, 17px); }
   .link .label { font-size: clamp(14px, 3.85vw, 16px); }
-  #ill { --space: 21px; }
-  #pics, #fp { --space: min(3vw, 15px); }
-  #garden .label { margin-top: 3px; }
-  #water .label { translate: calc(-50% - 7px) calc(var(--gap) + 5px); }
-  #game .label { width: 5em; }
 }
 
 .care, .interactive li {
@@ -298,7 +265,7 @@ small {
   height: 40px;
 }
 
-/* When links cross, invisible padding can steal a tap from the next link */
+/* A moving link's padding can intercept taps on a neighbouring link */
 .moving a { inset: 0; pointer-events: none; }
 .moving a :is(.mark, .label) { pointer-events: auto; }
 .interactive.moving li:not(.care) .mark::after {
@@ -306,7 +273,6 @@ small {
   height: 16px;
   border-radius: 50%;
 }
-/* A link's padding must never cover the visible text of its neighbour */
 main:not(.moving) .label { z-index: 1; }
 .interactive .label { transform: var(--label-adjustment, none); }
 .wave .mark { scale: var(--lift); }
@@ -322,7 +288,7 @@ main:not(.moving) .label { z-index: 1; }
 .project.wave .mark::before { border-color: var(--cream); }
 .moving li { z-index: var(--layer, 0); }
 /* Leave the empty corners of a label clear for passing connections */
-:is(.moving, .rearranged) .label::before {
+.interactive .label::before {
   content: "";
   position: absolute;
   inset: .14em -.08em .09em;
@@ -383,4 +349,27 @@ li[tabindex], a, .care button { scroll-margin-block: 68px; }
   stroke-dasharray: none;
   opacity: 1;
   stroke-opacity: 1;
+}
+
+main:not(.interactive) :is(svg, .mark), main:not(.interactive) li::before { display: none; }
+main:not(.interactive) ul {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2em;
+  padding: 3em;
+}
+main:not(.interactive) :is(li, a, button, .label) {
+  position: static;
+  translate: none;
+}
+
+/* Reveal the link list if the graph takes too long to load */
+@media (scripting: enabled) {
+  main:not(.interactive) ul { animation: await-graph 2s step-end; }
+}
+
+@keyframes await-graph {
+  from { visibility: hidden; }
+  to { visibility: visible; }
 }

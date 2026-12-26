@@ -24,25 +24,26 @@ data Node
   | Design
   | StiltHouse
   | Art
-  | Illustration
-  | ComicBook
+  | Drawing
   | Instagram
   | Behance
-  | JustDraw
-  | Movies
   | Gardening
   | Water
   | Play
-  | JobHunt
+  | JobHuntSimulator
+  | JustDraw
   | Engineering
   | DevEx
   | GitHub
-  | Writing
-  | DevTo
   | FunctionalProgramming
   | Course
-  | AlphabetBook
+  | Stories
+  | Movies
+  | ComicBook
+  | Writing
+  | DevTo
   | Teaching
+  | AlphabetBook
   | ImpurePics
   | YouTube
   | Jay
@@ -55,7 +56,8 @@ data Kind = CareRoot | Concept | Project ProjectStatus | Link String | Contact
 
 data ProjectStatus = Published String | ComingSoon
 
-type Details = { key :: String, label :: String, kind :: Kind, mainParent :: Maybe Node }
+type Details =
+  { key :: String, label :: String, kind :: Kind, mainParent :: Maybe Node }
 
 nodes :: Array Node
 nodes =
@@ -63,25 +65,26 @@ nodes =
   , Design
   , StiltHouse
   , Art
-  , Illustration
-  , ComicBook
+  , Drawing
   , Instagram
   , Behance
-  , JustDraw
-  , Movies
   , Gardening
   , Water
   , Play
-  , JobHunt
+  , JobHuntSimulator
+  , JustDraw
   , Engineering
   , DevEx
   , GitHub
-  , Writing
-  , DevTo
   , FunctionalProgramming
   , Course
-  , AlphabetBook
+  , Stories
+  , Movies
+  , ComicBook
+  , Writing
+  , DevTo
   , Teaching
+  , AlphabetBook
   , ImpurePics
   , YouTube
   , Jay
@@ -95,28 +98,29 @@ describe = case _ of
   Care -> node "care" "Care" CareRoot Nothing
   Design -> concept "design" "Design" Care
   StiltHouse -> project "house" "Stilt House" Design "https://zelenya.com/stilt-house/"
-  Art -> concept "art" "Art" Design
-  Illustration -> concept "ill" "Illustration" Art
-  ComicBook -> node "comic" "Comic Book" (Project ComingSoon) (Just Illustration)
-  Instagram -> link "ig" "Instagram" Illustration "https://www.instagram.com/iamzelenya"
-  Behance -> link "be" "Behance" Illustration "https://www.behance.net/zelenya"
-  JustDraw -> project "draw" "Just Draw" Art "https://zelenya.com/just-draw"
-  Movies -> project "movies" "Movies" Art "https://zelenya.com/movies"
+  Art -> concept "art" "Art" Care
+  Drawing -> concept "ill" "Drawing" Art
+  Instagram -> link "ig" "Instagram" Drawing "https://www.instagram.com/iamzelenya"
+  Behance -> link "be" "Behance" Drawing "https://www.behance.net/zelenya"
   Gardening -> concept "garden" "Gardening" Care
   Water -> project "water" "Water" Gardening "https://github.com/Zelenya/water"
   Play -> concept "play" "Play" Care
-  JobHunt -> project "game" "Job Hunt Simulator" Play "https://github.com/Zelenya/tech-simulator"
-  Engineering -> concept "eng" "Software engineering" Care
+  JobHuntSimulator -> project "game" "Job Hunt Sim" Play "https://github.com/Zelenya/tech-simulator"
+  JustDraw -> project "draw" "Just Draw" Play "https://zelenya.com/just-draw"
+  Engineering -> concept "eng" "Engineering" Care
   DevEx -> concept "devex" "DevEx" Engineering
   GitHub -> link "git" "GitHub" Engineering "https://github.com/Zelenya"
-  Writing -> concept "writing" "Writing" Engineering
-  DevTo -> link "dev" "DEV.to" Writing "https://dev.to/zelenya"
-  FunctionalProgramming -> concept "fp" "Functional programming" Engineering
+  FunctionalProgramming -> concept "fp" "FP" Engineering
   Course -> project "course" "FP course" FunctionalProgramming
     "https://impurepics.thinkific.com/courses/functional-thinking"
-  AlphabetBook -> project "book" "Functional Alphabet Book" FunctionalProgramming
+  Stories -> concept "stories" "Stories" Care
+  Movies -> project "movies" "Movies" Stories "https://zelenya.com/movies"
+  ComicBook -> node "comic" "Comic Book" (Project ComingSoon) (Just Stories)
+  Writing -> concept "writing" "Writing" Stories
+  DevTo -> link "dev" "DEV.to" Writing "https://dev.to/zelenya"
+  Teaching -> concept "teach" "Teaching" Care
+  AlphabetBook -> project "book" "FP ABC Book" Teaching
     "https://www.amazon.com/Functional-Alphabet-Book-ImpurePics/dp/B0BGMHKG1W"
-  Teaching -> concept "teach" "Teaching" FunctionalProgramming
   ImpurePics -> project "pics" "Impure Pics" Teaching "https://impurepics.com/"
   YouTube -> link "yt" "YouTube" ImpurePics "https://youtube.com/@impurepics"
   Jay -> node "contact" "Hello, I'm Jay" Contact Nothing
@@ -144,30 +148,31 @@ mainConnections = Array.mapMaybe mainConnection nodes
 alternativeParents :: Node -> Array Node
 alternativeParents = case _ of
   Care -> []
-  Design -> [ Play, Engineering, DevEx ]
-  StiltHouse -> [ Care, Engineering ]
-  Art -> [ Care, Play ]
-  Illustration -> [ Teaching, Care ]
-  ComicBook -> [ Writing, Art, Care ]
-  Instagram -> [ Art, Care ]
-  Behance -> [ Design, Care ]
-  JustDraw -> [ Play, Illustration, Teaching, Care ]
-  Movies -> [ Play, Design, Care ]
-  Gardening -> [ Engineering, Play ]
-  Water -> [ Engineering, Design, Care ]
-  Play -> [ Design, Engineering, Art, Gardening ]
-  JobHunt -> [ Design, Engineering, DevEx, Care ]
-  Engineering -> [ Gardening, Play, Design ]
-  DevEx -> [ Design, Care ]
-  GitHub -> [ DevEx, Care ]
-  Writing -> [ Teaching, Care ]
-  DevTo -> [ Engineering, Care ]
-  FunctionalProgramming -> [ Care ]
-  Course -> [ Writing, Teaching, Care ]
-  AlphabetBook -> [ Illustration, Teaching, Writing, Play, Care ]
-  Teaching -> [ Illustration, Writing, Care ]
-  ImpurePics -> [ Illustration, Writing, Play, Care ]
-  YouTube -> [ Teaching, Care ]
+  Design -> [ Play, Engineering, DevEx, Art ]
+  StiltHouse -> [ Art, Play, Engineering, Care ]
+  Art -> [ Design, Stories, Play, Teaching ]
+  Drawing -> [ Design, Stories, Play, Teaching, Care ]
+  Instagram -> [ Art, Design, Stories, JustDraw, Care ]
+  Behance -> [ Design, Art, Care ]
+  Gardening -> [ Design, Engineering, Play, Teaching ]
+  Water -> [ Engineering, Design, GitHub, Care ]
+  Play -> [ Design, Engineering, Art, Gardening, Stories, Teaching ]
+  JobHuntSimulator -> [ Stories, Design, Engineering, DevEx, GitHub, Care ]
+  JustDraw -> [ Drawing, Art, Design, Engineering, Teaching, Care ]
+  Engineering -> [ Gardening, Play, Design, Teaching, Art ]
+  DevEx -> [ Design, Teaching, Writing, FunctionalProgramming, Care ]
+  GitHub -> [ DevEx, FunctionalProgramming, Water, JobHuntSimulator, Care ]
+  FunctionalProgramming -> [ Teaching, Writing, Play, DevEx, Care ]
+  Course -> [ Teaching, ImpurePics, Writing, Engineering, Care ]
+  Stories -> [ Writing, Art, Drawing, Play, Teaching ]
+  Movies -> [ Art, Play, Design, Writing, Care ]
+  ComicBook -> [ Drawing, Writing, Art, Play, Design, Care ]
+  Writing -> [ Engineering, Teaching, FunctionalProgramming, Art, Play, Care ]
+  DevTo -> [ Engineering, FunctionalProgramming, DevEx, Teaching, Care ]
+  Teaching -> [ FunctionalProgramming, Engineering, Drawing, Writing, Stories, Play ]
+  AlphabetBook -> [ FunctionalProgramming, Drawing, Writing, Stories, ImpurePics, Play, Care ]
+  ImpurePics -> [ FunctionalProgramming, Drawing, Writing, Play, Engineering, Art, Care ]
+  YouTube -> [ Teaching, FunctionalProgramming, Stories, Drawing, Engineering, Care ]
   Jay -> []
   Email -> []
   LinkedIn -> []

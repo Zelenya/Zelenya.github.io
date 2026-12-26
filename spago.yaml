@@ -10,6 +10,7 @@ package:
     - hylograph-selection
     - hylograph-transitions
     - integers
+    - lcg
     - maybe
     - numbers
     - nullable
@@ -21,6 +22,11 @@ package:
     - web-html
     - web-pointerevents
     - web-uievents
+  test:
+    main: Test.Main
+    dependencies:
+      - console
+      - quickcheck
 workspace:
   packageSet:
     registry: 88.0.0
