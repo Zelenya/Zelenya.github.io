@@ -4,18 +4,20 @@ module Graph.Placement
   , LayoutResult
   , placeGraph
   , moveBranch
+  , shuffle
   , betterLayout
   )
   where
 
 import Prelude
 
+import Control.Alternative (guard)
 import Data.Array as Array
-import Data.Foldable (any, foldl)
+import Data.Foldable (and, any, foldl, sum)
 import Data.Int (toNumber)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Number (abs, atan2, pi, sqrt)
-import Graph.Connections (Connections, lineage, parentOf)
+import Graph.Connections (Connections, lineage, parentOf, original, reconnect, shuffleOptions)
 import Graph.Geometry
   ( Distance(..)
   , NodeBounds
@@ -37,7 +39,8 @@ import Graph.Geometry
   )
 import Graph.Layout
   (Canvas, LayoutRegion, Measured, Viewport(..), branchSize, inContactGroup, regionFor)
-import Graph.Model (Kind(..), Node(..), describe)
+import Graph.Model (Connection, Kind(..), Node(..), describe)
+import Random.LCG (Seed)
 
 markerBox :: Node -> NodeBounds -> Rectangle
 markerBox node b = do
@@ -269,21 +272,52 @@ placeNode rules placement children parent { node, bounds } = do
           rays
     foldl tryRadius home $ Array.sortWith (abs <<< (_ - separation)) radii
 
+type Shuffle = { connections :: Connections, layout :: Array Measured, moves :: Array Connection }
+
+branchSpacing :: Canvas -> Array Measured -> Number
+branchSpacing { width, height } items = sqrt (width * height / toNumber (Array.length items)) * 0.85
+
+-- Only move nearby branches and never carry an earlier move along
+shuffle :: Seed -> Canvas -> Array Measured -> Shuffle
+shuffle seed canvas measured = foldl tryMove initial options.candidates
+  where
+  options = shuffleOptions seed
+  spacing = branchSpacing canvas measured
+  size = branchSize original
+  initial = { connections: original, layout: measured, moves: [] }
+  nearby a b = distance (offsetFrom a.bounds.marker b.bounds.marker) <= Pixels (spacing * 1.6)
+
+  overlaps connections child { child: other } = (parentOf original other == parentOf original child)
+    || Array.elem child (lineage connections other)
+    || Array.elem other (lineage connections child)
+
+  tryMove state@{ connections, layout, moves } edge@{ child } = fromMaybe state do
+    guard (Array.length moves < options.count)
+    guard (not (Array.any (overlaps connections child) moves))
+    -- Include carried leaves in the four-marker limit
+    guard (size child + sum (map (size <<< _.child) moves) <= 4)
+    next <- reconnect connections edge
+    let
+      result = place (Automatic child) canvas next (Pixels spacing) layout
+    guard (result.worst == Clear)
+    guard (and (Array.zipWith nearby layout result.layout))
+    pure { connections: next, layout: result.layout, moves: Array.snoc moves edge }
+
 moveBranch :: Canvas -> Connections -> Node -> Array Measured -> Array Measured
 moveBranch canvas connections child measured = do
   let
-    spacing = Pixels (sqrt (canvas.width * canvas.height / toNumber (Array.length measured)) * 0.85)
+    spacing = Pixels (branchSpacing canvas measured)
     result = place (Manual child) canvas connections spacing measured
   if result.worst == NoRoom then measured else result.layout
 
 placeGraph :: LayoutMode -> Canvas -> Connections -> Distance -> Array Measured -> LayoutResult
 placeGraph mode = place (Whole mode)
 
-data Scope = Whole LayoutMode | Manual Node
+data PlacementMode = Whole LayoutMode | Manual Node | Automatic Node
   derive (Eq)
 
-place :: Scope -> Canvas -> Connections -> Distance -> Array Measured -> LayoutResult
-place scope canvas connections (Pixels spacing) measured = do
+place :: PlacementMode -> Canvas -> Connections -> Distance -> Array Measured -> LayoutResult
+place placementMode canvas connections (Pixels spacing) measured = do
   let
     find items node = Array.find (\n -> n.node == node) items
     subtreeSize = branchSize connections
@@ -310,7 +344,7 @@ place scope canvas connections (Pixels spacing) measured = do
       , lines: fromMaybe plan.lines (flip Array.cons plan.lines <$> edge)
       , placed: Array.cons item plan.placed
       }
-    add search placementMode minimumGap unitLength plan item = do
+    add search layoutMode minimumGap unitLength plan item = do
       let
         parentNode = parentOf connections item.node
         parent = _.bounds.marker <$> (parentNode >>= find plan.placed)
@@ -322,7 +356,7 @@ place scope canvas connections (Pixels spacing) measured = do
           | otherwise = unitLength
         rules =
           { fromCare: parentNode == Just Care
-          , mode: placementMode
+          , mode: layoutMode
           , search
           , region: regionFor canvas connections item.node
           , spacing: separation
@@ -331,21 +365,23 @@ place scope canvas connections (Pixels spacing) measured = do
         { marker, label, issue } = placeNode rules plan children parent item
         bounds = nodeBounds marker item.bounds.radius label
       reserve plan (item { bounds = bounds }) issue
-    movable item = case scope of
+    movable item = case placementMode of
       Whole _ -> true
       Manual child -> Array.elem child (lineage connections item.node)
+      Automatic child -> Array.elem child (lineage connections item.node)
     { yes: ordered, no: fixed } = Array.partition movable (Array.sortBy order measured)
     empty = { worst: Clear, issues: 0, boxes: [], lines: [], placed: [] }
     reserved = foldl (\plan item -> reserve plan item Clear) empty fixed
-    runWith search placementMode minimumGap unitLength targets = do
+    runWith search layoutMode minimumGap unitLength targets = do
       let
-        result = foldl (add search placementMode minimumGap unitLength) reserved targets
+        result = foldl (add search layoutMode minimumGap unitLength) reserved targets
         layout = measured <#> \item -> fromMaybe item (find result.placed item.node)
         nearBottom box = do
           let
             Position p = box.center
           canvas.height - p.y - box.halfHeight <= canvas.height * 0.08
-        checkFill = scope == Whole Fresh && canvas.viewport == Mobile && result.worst == Clear
+        checkFill =
+          placementMode == Whole Fresh && canvas.viewport == Mobile && result.worst == Clear
         worst
           | checkFill && not (Array.any nearBottom result.boxes) = Underfilled
           | otherwise = result.worst
@@ -374,10 +410,12 @@ place scope canvas connections (Pixels spacing) measured = do
       if canvas.viewport == Mobile && best.worst >= Obscured
       then betterLayout best (run Fresh compact widerSpacing (map spreadVertically targets))
       else best
-  case scope of
+    local = runWith Local Rebalance compact spacing
+  case placementMode of
+    Automatic _ -> local ordered
     Manual _ -> do
       let
-        existing = runWith Local Rebalance compact spacing ordered
+        existing = local ordered
       if existing.worst == Clear
       then existing
       else betterLayout (runWith Detailed Rebalance (const 2.0) spacing ordered) existing

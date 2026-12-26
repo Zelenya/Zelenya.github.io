@@ -5,6 +5,7 @@ module Graph.Connections
   , lineage
   , availableParents
   , reconnect
+  , shuffleOptions
   , Direction(..)
   , cycleParent
   )
@@ -12,9 +13,12 @@ module Graph.Connections
 
 import Prelude
 
+import Control.Alternative (guard)
 import Data.Array as Array
 import Data.Maybe (Maybe(..))
-import Graph.Model (Connection, Node, alternativeParents, createsCycle, describe)
+import Data.Traversable (mapAccumL)
+import Graph.Model (Connection, Node, alternativeParents, createsCycle, describe, mainConnections)
+import Random.LCG (Seed, lcgNext, unSeed)
 
 -- Only exceptions to the authored graph live here
 newtype Connections = Connections (Array Connection)
@@ -51,6 +55,19 @@ reconnect connections@(Connections changes) edge@{ child, parent }
     Just
       $ Connections
       $ if (describe child).mainParent == Just parent then remaining else Array.cons edge remaining
+
+-- A node with no grandchildren is a leaf or a parent of leaves
+shuffleOptions :: Seed -> { count :: Int, candidates :: Array Connection }
+shuffleOptions seed = do
+  let
+    grandparents = Array.mapMaybe (parentOf original <<< _.parent) mainConnections
+    options = do
+      { child } <- mainConnections
+      guard (not (Array.elem child grandparents))
+      availableParents original child <#> \parent -> { child, parent }
+    rank current edge = { accum: lcgNext current, value: { edge, rank: current } }
+    { value, accum } = mapAccumL rank seed options
+  { count: 2 + unSeed accum `mod` 2, candidates: map _.edge (Array.sortWith _.rank value) }
 
 data Direction = Previous | Next
 

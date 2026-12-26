@@ -7,7 +7,7 @@ import Browser.Gesture as Gesture
 import Browser.View as View
 import Control.Alt ((<|>))
 import Data.Array as Array
-import Data.Foldable (for_)
+import Data.Foldable (for_, intercalate)
 import Data.Function.Uncurried (Fn2, runFn2)
 import Data.Int as Int
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
@@ -21,7 +21,7 @@ import Graph.Geometry (Distance(..), Position(..), distance)
 import Graph.Layout (Viewport(..))
 import Graph.Model (Node(Care), describe, nodes)
 import Graph.Navigation (Arrow(..), FocusMove(..))
-import Graph.Placement (moveBranch)
+import Graph.Placement (moveBranch, shuffle)
 import Hylograph.Transition.RAF as RAF
 import Physics.Magnet as Magnet
 import Physics.Simulation as Sim
@@ -66,7 +66,7 @@ type Handlers =
   , scrolled :: BrowserSnapshot -> Effect Unit
   , cycle :: Node -> Direction -> Effect Boolean
   , reveal :: Node -> Effect Unit
-  , resetGraph :: Effect Unit
+  , care :: Effect Unit
   , dispose :: Effect Unit
   }
 
@@ -217,7 +217,7 @@ installListeners win canvas = do
           "ArrowLeft", true -> cycle Previous
           "ArrowRight", true -> cycle Next
           _, _ -> pure unit
-  on graph click \event -> eventNode event \_ node -> when (node == Care) (withActive _.resetGraph)
+  on graph click \event -> eventNode event \_ node -> when (node == Care) (withActive _.care)
   scroll <- Target.eventListener \_ -> withActive \handlers ->
     readBrowserSnapshot win >>= handlers.scrolled
   Target.addEventListenerWithOptions (EventType "scroll") scroll
@@ -406,6 +406,8 @@ createHandlers config = do
           pure accepted
         Pressed _ _ _ -> pure false
         Dragging _ -> pure false
+    describeMove { child, parent } =
+      (describe child).label <> " connected to " <> (describe parent).label
     change world next bounds message = do
       view.announce message
       redraw (view.drawing { connections = next, layout = layout { bounds = bounds } }) world
@@ -414,8 +416,7 @@ createHandlers config = do
       Just next -> do
         let
           bounds = moveBranch layout.canvas next child layout.bounds
-        change world next bounds
-          ((describe child).label <> " connected to " <> (describe parent).label)
+        change world next bounds (describeMove { child, parent })
         pure true
     worldForReconnection = do
       { phase, world } <- Ref.read state
@@ -442,10 +443,16 @@ createHandlers config = do
         high = top + max (marker.y + bounds.radius) (label.y + bounds.label.halfHeight)
       when (low < 8.0 || high > height - 8.0)
         $ Window.scrollBy 0 (Int.round ((low + high - height) / 2.0)) win
-    resetGraph = when view.rearranged do
-      available <- worldForReconnection
-      for_ available \world ->
-        change world original originalLayout.bounds "Original connections restored"
+    care = worldForReconnection >>= flip for_ \world ->
+      if view.rearranged
+      then change world original originalLayout.bounds "Original connections restored"
+      else do
+        seed <- randomSeed
+        let
+          result = shuffle seed layout.canvas layout.bounds
+          moves = intercalate ". " (map describeMove result.moves)
+        unless (Array.null result.moves)
+          $ change world result.connections result.layout ("Connections shuffled. " <> moves <> ".")
     finish reason id now = do
       { phase, world } <- Ref.read state
       let
@@ -532,4 +539,4 @@ createHandlers config = do
       view.beginReturn
       render (Settling settling) world
       requestFrame
-  pure { view, down, hover, leave, move, finish, scrolled, cycle, reveal, resetGraph, dispose }
+  pure { view, down, hover, leave, move, finish, scrolled, cycle, reveal, care, dispose }

@@ -320,8 +320,20 @@ li[tabindex], a, .care button { scroll-margin-block: 68px; }
   cursor: default;
 }
 
-.rearranged .care button { cursor: pointer; }
-.rearranged .care button:hover .mark { outline: 2px solid var(--cream); outline-offset: 6px; }
+.care button:enabled { cursor: pointer; }
+
+@media (hover: hover) {
+  .care button:enabled:hover .mark { outline: 2px solid var(--cream); outline-offset: 6px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .care button:enabled .mark::before { animation: heartbeat 950ms ease-in-out 850ms; }
+}
+
+@keyframes heartbeat {
+  0%, 100% { scale: 1; }
+  35% { scale: 1.16; }
+}
 
 /* Keep the receiving marker visible while the branch settles around it */
 .moving .landing .mark {

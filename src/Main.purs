@@ -38,7 +38,7 @@ renderNode node = do
     CareRoot -> item "care"
       [ elem Button
           [ F.attr "type" "button"
-          , F.attr "aria-label" "Care — reset connections"
+          , F.attr "aria-label" "Care — Shuffle connections"
           , F.attr "disabled" ""
           ]
           (content [])

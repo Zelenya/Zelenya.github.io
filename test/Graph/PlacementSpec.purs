@@ -10,11 +10,13 @@ import Data.Maybe (Maybe(..))
 import Data.Traversable (for)
 import Effect (Effect)
 import Effect.Console (log)
-import Graph.Connections (original, parentOf, reconnect)
+import Graph.Connections (lineage, original, parentOf, reconnect)
 import Graph.Geometry (Distance(..), Position(..), axisGap, nodeBounds)
-import Graph.Layout (Viewport(..))
+import Graph.Layout (Viewport(..), initialPositions)
 import Graph.Model (Node(..), describe)
 import Graph.Placement (LayoutIssue(..), LayoutMode(..), moveBranch, placeGraph)
+import Graph.Placement as Placement
+import Random.LCG (mkSeed)
 import Test.Graph.GeometryHelpers (clips, pixels)
 import Test.QuickCheck (Result(..), quickCheck', quickCheckGen', (<?>))
 import Test.QuickCheck.Gen (Gen, elements, shuffle)
@@ -39,6 +41,22 @@ runTests = do
         moved = moveBranch canvas next Design start
       (moved /= start && Array.take (Array.length fixed) moved == fixed)
         <?> "Only Design and its branch should move"
+  log "Care shuffles two or three connections within four markers and keeps neighbours still"
+  let
+    -- These seeds leave room for a third move that would carry a fifth marker
+    positions = initialPositions (mkSeed 5) canvas original
+    measured = positions <#> \{ node, marker: Position p } -> at node p.x p.y
+    before = (placeGraph Fresh canvas original (Pixels 120.0) measured).layout
+    result = Placement.shuffle (mkSeed 4) canvas before
+    changed node = parentOf result.connections node /= parentOf original node
+    count = Array.length (Array.filter changed (map _.node before))
+    affected item = Array.any changed (lineage original item.node)
+    neighbours = Array.filter (not <<< affected)
+  quickCheck' 1
+    $ (count == 2 || count == 3)
+    && (count == Array.length result.moves)
+    && (Array.length (Array.filter affected before) <= 4)
+    && (neighbours before == neighbours result.layout)
 
 branchPlacement :: Gen Result
 branchPlacement = do

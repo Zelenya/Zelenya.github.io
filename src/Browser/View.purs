@@ -240,7 +240,7 @@ createView canvas { viewport, reduced, seed, previousGraph } requested = runMayb
   lift $ setClass canvas "interactive" true
   area@{ width, height } <- lift $ Element.getBoundingClientRect canvas
   svg <- find canvas "svg"
-  resetButton <- find canvas "#care button"
+  careButton <- find canvas "#care button"
   status <- find canvas ".announcement"
   let
     size = { viewport, width, height }
@@ -270,13 +270,15 @@ createView canvas { viewport, reduced, seed, previousGraph } requested = runMayb
     layout = { canvas: size, bounds: nodeBounds }
     originalLayout = { canvas: size, bounds: originalBounds }
     rearranged = connections /= original || nodeBounds /= originalBounds
+    action = if rearranged then "Restore original connections" else "Shuffle connections"
     homes = Array.zipWith (\entry home -> entry { bounds = home.bounds }) measured nodeBounds
   lines <- for mainConnections (prepareConnection svg viewport homes <<< connected)
   destination <- lift $ Ref.new Nothing
   lift do
     for_ homes positionNode
-    setClass canvas "rearranged" rearranged
-    Element.removeAttribute "disabled" resetButton
+    Element.setAttribute "aria-label" ("Care — " <> action) careButton
+    Element.setAttribute "title" action careButton
+    Element.removeAttribute "disabled" careButton
     for_ homes \entry@{ node, item, native } -> do
       let
         control = controlFor entry
