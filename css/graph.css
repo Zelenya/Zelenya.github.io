@@ -219,7 +219,7 @@ small {
 }
 
 /* Keep the names available to screen readers and layout measurements. */
-.interactive .link:not(#cv, .traced, .held, .art-node, :has(:focus-visible)) .label {
+.interactive .link:not(#cv, .traced, .held, .explored-node, :has(:focus-visible)) .label {
   opacity: 0;
   pointer-events: none;
 }
@@ -326,7 +326,7 @@ li[tabindex], a, .care button { scroll-margin-block: 68px; }
   width: calc(var(--diameter) + 16px);
 }
 
-main:where(:not(.exploring-art)):has(li.traced) line:not(.traced) { opacity: .36; }
+main:where(:not(.exploring-art, .exploring-play)):has(li.traced) line:not(.traced) { opacity: .36; }
 line.traced {
   stroke: var(--cream);
   stroke-width: 2.4;
@@ -490,24 +490,46 @@ main:not(.moving) .label { z-index: 1; }
   .restored .care .mark { animation: heartbeat 720ms ease-in-out; }
 }
 
-/* Art exploration */
+/* Art and Play */
 
-.interactive #art .label { cursor: pointer; }
-.interactive #art { -webkit-tap-highlight-color: transparent; }
-.exploring-art li:not(.art-node, :focus-visible, :has(:focus-visible), :hover) { opacity: .54; }
-.exploring-art .art-node { z-index: 5; }
-.exploring-art #art.traced .mark { box-shadow: none; }
-.exploring-art line:not(.art-edge) { opacity: .25; }
-.exploring-art line.art-edge { stroke: var(--pink); opacity: 1; stroke-width: 2.2px; }
-main.exploring-art line:is(.joined, .playing) { animation: none; }
+.interactive :is(#art, #play) .label { cursor: pointer; }
+.interactive :is(#art, #play) { -webkit-tap-highlight-color: transparent; }
+.exploring-art #art.traced .mark, .exploring-play #play.traced .mark { box-shadow: none; }
+:is(.exploring-art, .exploring-play) {
+  li:not(.explored-node, :focus-visible, :has(:focus-visible), :hover) { opacity: .54; }
+  .explored-node { z-index: 5; }
+  line:not(.explored-edge) { opacity: .25; }
+  line.explored-edge { stroke: var(--pink); opacity: 1; stroke-width: 2.2px; }
+  line:is(.joined, .playing) { animation: none; }
+}
 
 @media (prefers-reduced-motion: no-preference) {
   main.interactive:not(.moving) li { transition: opacity 200ms; }
-  /* The paths use resting positions. Highlight immediately, then draw once the graph settles. */
-  .moving .art-ink { display: none; }
-  main:not(.moving) .art-node:not(.care) .mark {
-    animation: art-bounce 340ms var(--art-arrival, 0ms) ease-in-out;
+  /* The paths use resting positions. Highlight immediately, then draw once the graph settles */
+  .moving :is(.art-ink, .play-ball) { display: none; }
+  main.exploring-art:not(.moving) .explored-node:not(.care) .mark {
+    animation: marker-bounce 340ms var(--art-arrival, 0ms) ease-in-out;
   }
+  main.exploring-play:not(.moving) .explored-node .mark {
+    animation: marker-bounce 340ms var(--play-arrival) ease-in-out;
+  }
+  main.exploring-play:not(.moving) #play .mark {
+    animation: marker-bounce 340ms ease-in-out;
+  }
+  main.exploring-play:not(.moving):has(.project.explored-node) #play .mark {
+    animation: marker-bounce 340ms ease-in-out, marker-bounce 340ms var(--play-arrival) ease-in-out;
+  }
+  /* A single round dash travels the normalized path for each hop */
+  .play-ball {
+    fill: none;
+    stroke: var(--pink);
+    stroke-width: 11;
+    stroke-linecap: round;
+    stroke-dasharray: .0001 1.1;
+    opacity: 0;
+    animation: hop linear;
+  }
+  .play-ball:last-child { stroke: var(--cream); stroke-width: 9; }
   .art-ink {
     fill: none;
     stroke: var(--cream);
@@ -518,7 +540,12 @@ main.exploring-art line:is(.joined, .playing) { animation: none; }
   }
 }
 
-@keyframes art-bounce {
+@keyframes hop {
+  from { stroke-dashoffset: 0; opacity: 1; }
+  to { stroke-dashoffset: -1; opacity: 1; }
+}
+
+@keyframes marker-bounce {
   0%, 100% { transform: none; }
   25% { transform: scale(1.21, .76); }
   50% { transform: scale(.91, 1.19); }
