@@ -3,6 +3,17 @@ import { build } from 'esbuild'
 import { parseHTML } from 'linkedom'
 import { main } from './output/Main/index.js'
 
+const minify = !process.argv.includes('--dev')
+// Inline the Care font so its first paint uses the final glyphs
+const styles = await build({
+  entryPoints: ['css/graph.css'],
+  bundle: true,
+  write: false,
+  loader: { '.woff2': 'dataurl' },
+  external: ['fonts/outfit.woff2'],
+  minify
+})
+
 const { window } = parseHTML(`<!doctype html>
 <!-- Edit src/ and build.mjs, then run npm run build -->
 <html lang="en">
@@ -11,7 +22,15 @@ const { window } = parseHTML(`<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Jay · Projects and interests</title>
   <link rel="icon" href="img/refresh.png">
-  <link rel="stylesheet" href="css/graph.css">
+  <script>
+    const root = document.documentElement.classList
+    root.add('starting', 'introducing')
+    // WebKit can freeze the fade while the main font loads
+    setTimeout(() => root.remove('introducing'), 120)
+    // Links must stay accessible if the bundle fails to load
+    setTimeout(() => root.remove('starting'), 2000)
+  </script>
+  <style>${styles.outputFiles[0].text}</style>
   <script defer src="graph.js"></script>
 </head>
 <body>
@@ -28,7 +47,7 @@ for (const entry of ['CNAME', 'favicon.ico', 'css', 'img', 'fonts', 'js', 'legac
 await build({
   stdin: { contents: "import { start } from './output/Browser.Interaction/index.js'; start()", resolveDir: process.cwd() },
   bundle: true,
-  minify: !process.argv.includes('--dev'),
+  minify,
   outfile: 'dist/graph.js'
 })
 cpSync('.spago/p/hylograph-forces-0.2.0/LICENSE', 'dist/hylograph-forces-LICENSE.txt')

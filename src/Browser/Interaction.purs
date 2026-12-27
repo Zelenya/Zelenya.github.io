@@ -5,6 +5,7 @@ import Prelude
 import Browser.Feedback (setClass)
 import Browser.Gesture (GrabTarget(..), Intent(..), Press)
 import Browser.Gesture as Gesture
+import Browser.Startup as Startup
 import Browser.View as View
 import Control.Alt ((<|>))
 import Data.Array as Array
@@ -16,7 +17,7 @@ import Data.Time.Duration (Milliseconds(..))
 import Data.Traversable (for, traverse)
 import Effect (Effect)
 import Effect.Ref as Ref
-import Effect.Uncurried (EffectFn1, EffectFn2, mkEffectFn1, mkEffectFn2, runEffectFn2)
+import Effect.Uncurried (EffectFn2, mkEffectFn2, runEffectFn2)
 import Graph.Connections (Direction(..), availableParents, cycleParent, original, reconnect)
 import Graph.Geometry (Distance(..), Offset, Position(..), distance)
 import Graph.History as History
@@ -75,8 +76,6 @@ type Handlers =
   }
 
 foreign import observeSwipeImpl :: EffectFn2 Element (EffectFn2 Offset Offset Unit) Unit
-foreign import observeLayoutImpl ::
-  EffectFn2 Element (EffectFn1 { mobile :: Boolean, reduced :: Boolean } Unit) Unit
 foreign import supportsHoverImpl :: Effect Boolean
 foreign import isPointerClickImpl :: Event.Event -> Boolean
 foreign import samePointerImpl :: Fn2 Pointer.PointerId Pointer.PointerId Boolean
@@ -173,7 +172,7 @@ installListeners win canvas bindings = do
     highlightHoveredNode view target = nodeForElement target >>= case _ of
       Nothing -> view.restoreFeedback
       Just node -> view.feedback.highlightPath (Just node)
-  runEffectFn2 observeLayoutImpl canvas (mkEffectFn1 (\settings -> rebuild settings Nothing))
+  Startup.observe canvas \settings -> rebuild settings Nothing
   runEffectFn2 observeSwipeImpl canvas $ mkEffectFn2 \first second -> withActive \handlers ->
     when (handlers.view.environment.viewport == Mobile) do
       for_ (Gesture.swipeDirection first second) (void <<< handlers.travel)
@@ -401,7 +400,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
         Pressed _ _ _ -> pure unit
         Dragging _ -> pure unit
         Settling _ -> pure unit
-    -- A branch can be picked up again mid-return, but only one pointer owns it at a time.
+    -- A branch can be picked up again mid-return, but only one pointer owns it at a time
     whenFree :: forall a. a -> (Sim.World -> Maybe Sim.Settling -> Effect a) -> Effect a
     whenFree blocked action = do
       { phase, world } <- Ref.read state

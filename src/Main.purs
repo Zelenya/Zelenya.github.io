@@ -6,14 +6,17 @@ import Data.Maybe (Maybe(..))
 import Effect (Effect)
 import Graph.Connections (edges, original)
 import Graph.Model (Connection, Kind(..), Node(..), ProjectStatus(..), describe, nodes)
+import Graph.Placement (freshLabelGap)
 import Hylograph.HATS (ElementType(..), Tree, elem, siblings)
 import Hylograph.HATS.Friendly as F
 import Hylograph.HATS.InterpreterTick (rerender)
+import Physics.Spacing (labelPadding)
 
 main :: Effect Unit
 main = void $ rerender "main" $ siblings
   [ elem SVG [ F.attr "aria-hidden" "true" ] (map renderConnection (edges original))
-  , elem Ul [] (map renderNode nodes)
+  , elem Ul [ F.attr "style" ("--care-inset: " <> show (freshLabelGap + labelPadding) <> "px") ]
+      (map renderNode nodes)
   , elem Div [ F.class_ "announcement", F.attr "role" "status" ] []
   ]
 

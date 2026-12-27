@@ -1,4 +1,4 @@
-module Browser.View (View, Drawing, Page, bindPage, createView) where
+module Browser.View (View, Drawing, Page, bindPage, useFallbackFont, createView) where
 
 import Prelude
 
@@ -11,12 +11,14 @@ import Data.Foldable (for_)
 import Data.Int as Int
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Number (abs)
+import Data.Time.Duration (Milliseconds(..))
 import Data.Traversable (for)
 import Effect (Effect)
 import Effect.Ref as Ref
 import Effect.Uncurried (EffectFn3, runEffectFn3)
 import Graph.Connections (Connections, edges, original, parentOf)
 import Graph.Connections as Connections
+import Graph.Entrance as Entrance
 import Graph.Geometry
   ( Distance(..)
   , NodeBounds
@@ -31,7 +33,7 @@ import Graph.Geometry as Geometry
 import Graph.Layout (Canvas, Measured, Viewport)
 import Graph.Model (findNode, Connection, Node(..), describe, nodeForKey, nodes)
 import Graph.Navigation (FocusMove(..), nearest)
-import Graph.Placement (LayoutMode(..))
+import Graph.Placement (LayoutMode(..), usesInitialCaption)
 import Physics.Composition (arrange)
 import Physics.Magnet as Magnet
 import Physics.Simulation (Environment)
@@ -79,6 +81,9 @@ type View =
   }
 
 foreign import setStylePropertyImpl :: EffectFn3 Element String String Unit
+
+useFallbackFont :: Element -> Effect Unit
+useFallbackFont canvas = runEffectFn3 setStylePropertyImpl canvas "font-family" "sans-serif"
 
 find :: Element -> String -> MaybeT Effect Element
 find parent selector = MaybeT $ querySelector (QuerySelector selector) (Element.toParentNode parent)
@@ -187,7 +192,7 @@ bindPage canvas = runMaybeT do
           navigation = "ArrowLeft ArrowRight ArrowUp ArrowDown Home"
           shortcuts =
             if editable then navigation <> " Shift+ArrowLeft Shift+ArrowRight" else navigation
-        -- Allow arrow focus on static nodes without adding them to the Tab order.
+        -- Allow arrow focus on static nodes without adding them to the Tab order
         unless (isJust native)
           $ Element.setAttribute "tabindex" (if editable then "0" else "-1") item
         Element.setAttribute "aria-keyshortcuts" shortcuts control
@@ -221,6 +226,29 @@ measureNode canvas entry = ado
   in { node: entry.node, bounds: boundsFor { canvas, marker, label } }
 
 type Endpoint = { node :: Node, marker :: Position, item :: Element, drawn :: Ref.Ref Placement }
+
+prepareEntrance :: Array Endpoint -> Array { line :: Element, edge :: Connection } -> Effect Unit
+prepareEntrance endpoints links = do
+  let
+    marker node = _.marker <$> findNode endpoints node
+    time (Milliseconds ms) = show ms <> "ms"
+    branchTime element name delay = runEffectFn3 setStylePropertyImpl element name
+      ("calc(var(--branch-start) + " <> time delay <> ")")
+  for_ links \{ line, edge } -> for_ (findNode endpoints edge.child) \target ->
+    for_ (Entrance.plan marker edge.parent target.marker) \part -> do
+      let
+        Position start = part.start
+        Offset drift = part.drift
+      runEffectFn3 setStylePropertyImpl line "transform-origin"
+        (show start.x <> "px " <> show start.y <> "px")
+      runEffectFn3 setStylePropertyImpl target.item "--drift"
+        ("translate(" <> show drift.x <> "px," <> show drift.y <> "px)")
+      runEffectFn3 setStylePropertyImpl line "--travel" (time part.duration)
+      case part.timing of
+        Entrance.WithGreeting -> pure unit
+        Entrance.Branch { departure, arrival } -> do
+          branchTime line "--departure" departure
+          branchTime target.item "--arrival" arrival
 
 -- Let the marker meet the dragged node without shifting its label or the hit test
 leanToward :: Element -> Position -> Position -> Effect Unit
@@ -275,14 +303,17 @@ prepareConnection { viewport, reduced } endpoints { line, drawn } { child, paren
   pure render
 
 positionNode :: NodeElement -> Measured -> Effect Unit
-positionNode { item } { bounds } = do
+positionNode { item } measured@{ bounds } = do
   let
     Position p = bounds.marker
     Offset labelOffset = offsetFrom bounds.marker bounds.label.center
     set name value = runEffectFn3 setStylePropertyImpl item name (show value <> "px")
   set "left" p.x
   set "top" p.y
-  set "--label-x" labelOffset.x
+  -- Rounding the CSS offset can shift Care by a fraction of a pixel
+  if usesInitialCaption measured
+  then runEffectFn3 setStylePropertyImpl item "--label-x" ""
+  else set "--label-x" labelOffset.x
   set "--label-y" labelOffset.y
 
 canReuseLayout :: Canvas -> Canvas -> Boolean
@@ -374,6 +405,7 @@ createView (Page page) settings requested = runMaybeT do
     , requestFrame
     }
   lift do
+    unless (reduced || isJust requested) $ prepareEntrance endpoints connectionElements
     setClass canvas "rearranged" rearranged
     for_ (Array.zipWith positionNode elements nodeBounds) identity
     Element.setAttribute "aria-label" ("Care — " <> action) careButton
@@ -390,7 +422,7 @@ createView (Page page) settings requested = runMaybeT do
             pure { node: entry.node, marker: translate entry.marker pose.nodeOffset }
           pure (nearest arrow node markers)
       for_ (target >>= findNode elements) _.focus
-      -- Focusing the active button again won't scroll it into view.
+      -- Focusing the active button again won't scroll it into view
       when (node == Care && target == Just Care) (reveal Care)
     selected selector = do
       item <- find canvas selector

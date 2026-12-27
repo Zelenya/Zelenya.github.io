@@ -1,8 +1,14 @@
 @font-face {
   font-family: Outfit;
-  src: url("../fonts/outfit.ttf") format("truetype");
+  src: url("fonts/outfit.woff2") format("woff2");
   font-weight: 100 900;
   font-display: swap;
+}
+
+@font-face {
+  font-family: "Outfit Care";
+  src: url("../fonts/care.woff2") format("woff2");
+  font-weight: 750;
 }
 
 :root {
@@ -126,6 +132,7 @@ li::before {
 
 .care {
   --diameter: 1.5em;
+  --label-x: calc(-50% - var(--diameter) / 2 - var(--care-inset));
   color: var(--pink);
 }
 
@@ -141,7 +148,9 @@ li::before {
   mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 26C13 23 7 18 7 13.5C7 8 14 7 16 12C18 7 25 8 25 13.5C25 18 19 23 16 26Z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
-.care .label {
+.care .label > span {
+  display: block;
+  font-family: "Outfit Care", Outfit, sans-serif;
   font-size: 1.82em;
   font-weight: 750;
   font-feature-settings: "ss01";
@@ -213,7 +222,7 @@ small {
   body { font-size: clamp(15px, 4.4vw, 19px); }
   main { width: min(100%, 520px); height: clamp(1280px, 184svh, 1340px); }
   .major .label { font-size: clamp(18px, 5.4vw, 23px); }
-  .care .label { font-size: clamp(26px, 7.2vw, 31px); }
+  .care .label > span { font-size: clamp(26px, 7.2vw, 31px); }
   .project .label { font-size: clamp(15px, 4.1vw, 17px); }
   .link .label { font-size: clamp(14px, 3.85vw, 16px); }
 }
@@ -346,7 +355,7 @@ main:not(.moving) .label { z-index: 1; }
 .interactive .label { transform: var(--label-adjustment, none); }
 
 /* Leave the empty corners of a label clear for passing connections */
-.interactive .label::before {
+.interactive .label::before, .starting .care .label::before {
   content: "";
   position: absolute;
   inset: .14em -.08em .09em;
@@ -447,10 +456,6 @@ main:not(.moving) .label { z-index: 1; }
   .care.pulse .mark::before { animation: breathe 850ms ease-in-out; }
   line.pulse { animation: glint 1250ms 370ms ease-in-out; }
   .project.pulse .mark { animation: nod 1100ms 700ms ease-in-out; }
-  .interactive .contact .mark {
-    animation: greeting 680ms 340ms ease-in-out;
-    animation-composition: add;
-  }
 }
 
 @keyframes breathe {
@@ -472,38 +477,93 @@ main:not(.moving) .label { z-index: 1; }
   72% { transform: rotate(-4deg); }
 }
 
-@keyframes greeting {
-  30% { transform: rotate(-20deg) scale(.92, 1.35); }
-  62% { transform: rotate(20deg) scale(1.14, .91); }
-}
-
 /* Measure markers at rest even during an animation */
 .measuring .mark {
   transition: none;
   transform: none !important;
 }
 
+.starting main:not(.interactive) li:not(.care) { visibility: hidden; }
+.starting main :is(li:not(.care), line) {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* On short screens the final heart position can be below the fold */
+@media (width <= 820px) and (height < 746px) {
+  .care { --start-y: min(50%, 100svh - 76px); }
+  .starting .care { top: var(--start-y) !important; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is(.starting, .opening) .care .mark::before { animation: intro-breathe 950ms ease-in-out; }
+  .introducing .care .label { animation: introduce 55ms ease-out; }
+  .opening { --branch-start: 130ms; --arrival: 0ms; --departure: 0ms; }
+  .opening .care .mark { animation: intro-breathe 560ms ease-in-out; }
+  .opening li:not(.care) .label { animation: caption 205ms var(--arrival) ease-out backwards; }
+  .opening line { animation: grow var(--travel) var(--departure) cubic-bezier(.34,.06,.28,1) backwards; }
+  .opening li:not(.care) {
+    animation: appear 165ms calc(var(--arrival) - 45ms) ease-in-out backwards;
+  }
+  .opening li:not(.care) .mark {
+    animation: unfurl 350ms calc(var(--arrival) - 45ms) cubic-bezier(.25,.7,.35,1) backwards;
+  }
+  .opening .project { --tilt: -8deg; }
+}
+
+@media (width <= 820px) and (height < 746px) and (prefers-reduced-motion: no-preference) {
+  .opening { --branch-start: 370ms; }
+  .opening .care { animation: land 350ms 180ms ease-in-out backwards; }
+}
+
+@keyframes land {
+  from { top: var(--start-y); }
+}
+
+@keyframes intro-breathe {
+  43% { scale: 1.09; }
+}
+
+@keyframes grow {
+  from { transform: scale(0); opacity: 0; }
+  to { transform: scale(1); }
+}
+
+@keyframes appear {
+  from { opacity: 0; }
+  /* The marker appears before the link is readable */
+  0%, 80% { pointer-events: none; }
+  81% { pointer-events: auto; }
+}
+
+@keyframes unfurl {
+  from { transform: var(--drift, translate(0, 0)) scale(.58) rotate(var(--tilt, 0deg)); }
+  62% { transform: translate(0, 0) scale(1.065) rotate(0deg); }
+}
+
+@keyframes introduce {
+  from { opacity: 0; }
+}
+
+@keyframes caption {
+  from {
+    opacity: 0;
+    transform: translate(calc(.07 * var(--label-x)), calc(.07 * var(--label-y)));
+  }
+}
+
 /* Fallback layout */
 
-main:not(.interactive) :is(svg, .mark), main:not(.interactive) li::before { display: none; }
-main:not(.interactive) ul {
+:root:not(.starting) main:not(.interactive) :is(svg, .mark),
+:root:not(.starting) main:not(.interactive) li::before { display: none; }
+:root:not(.starting) main:not(.interactive) ul {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 2em;
   padding: 3em;
 }
-main:not(.interactive) :is(li, a, button, .label) {
+:root:not(.starting) main:not(.interactive) :is(li, a, button, .label) {
   position: static;
   translate: none;
-}
-
-/* Reveal the link list if the graph takes too long to load */
-@media (scripting: enabled) {
-  main:not(.interactive) ul { animation: await-graph 2s step-end; }
-}
-
-@keyframes await-graph {
-  from { visibility: hidden; }
-  to { visibility: visible; }
 }

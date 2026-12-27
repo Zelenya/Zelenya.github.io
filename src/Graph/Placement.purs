@@ -7,6 +7,8 @@ module Graph.Placement
   , shuffle
   , betterLayout
   , branchSpacing
+  , freshLabelGap
+  , usesInitialCaption
   )
   where
 
@@ -14,9 +16,10 @@ import Prelude
 
 import Control.Alternative (guard)
 import Data.Array as Array
-import Data.Foldable (and, any, foldl, sum)
+import Data.Foldable (and, any, foldl, foldMap)
 import Data.Int (toNumber)
 import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Monoid.Additive (Additive(..))
 import Data.Number (abs, pi, sqrt)
 import Graph.Connections
   (Connections, belongsToBranch, parentOf, original, reconnect, shuffleOptions)
@@ -60,7 +63,18 @@ data Effort = Quick | Thorough
 data Search = Standard LayoutMode | Branch Node Effort
   derive (Eq)
 
--- Start near the settled position, then try an expanding disk around it.
+freshLabelGap :: Number
+freshLabelGap = 10.0
+
+leftOfMarker :: Number -> Rectangle -> Offset
+leftOfMarker gap label = Offset { x: -(gap + label.halfWidth), y: 0.0 }
+
+usesInitialCaption :: Measured -> Boolean
+usesInitialCaption { node, bounds } = do
+  let
+    offset = leftOfMarker (bounds.radius + freshLabelGap) bounds.label
+  node == Care && bounds.label.center == Geometry.translate bounds.marker offset
+
 placeNode ::
   { viewport :: Viewport
   , region :: Contain.Region
@@ -99,24 +113,29 @@ placeNode { viewport, region, margin, spacing, search }
     targetRadius = 22.0
     markerInset = max margin (targetRadius - dot.halfWidth)
     visible center radius = { center, halfWidth: radius, halfHeight: radius }
-    -- Preserve the tighter label gap after reconnecting, even if fonts resize.
+    -- Preserve the tighter label gap after reconnecting, even if fonts resize
     gap = bounds.radius + case search of
-      Standard Fresh -> 10.0
-      Standard Rebalance ->
-        clamp 7.0 10.0 (Geometry.axisGap (visible bounds.marker bounds.radius) bounds.label)
+      Standard Fresh -> freshLabelGap
+      Standard Rebalance -> clamp 7.0 freshLabelGap
+        (Geometry.axisGap (visible bounds.marker bounds.radius) bounds.label)
       Branch _ _ -> 7.0
     above = Offset { x: 0.0, y: -(gap + bounds.label.halfHeight) }
     side = Offset { x: gap + bounds.label.halfWidth, y: 0.0 }
     diagonals = [ -1.0, 1.0 ] >>= \x -> [ -1.0, 1.0 ] <#> \y ->
       Offset { x: x * 0.75 * bounds.label.halfWidth, y: y * (gap + bounds.label.halfHeight) }
-    axes = if viewport == Desktop then [ side, above ] else [ above, side ]
+    -- Care is already visible, so moving its caption would cause a jump
+    axes
+      | node == Care = [ leftOfMarker gap bounds.label, above ]
+      | viewport == Desktop = [ side, above ]
+      | otherwise = [ above, side ]
     offsets = (axes >>= \axis -> [ axis, Geometry.scale (-1.0) axis ]) <> diagonals
     labelAt point offset = bounds.label { center = Geometry.translate point offset }
     coversChild offset = Array.any
       (\end -> Geometry.intersects 2.0 { start: bounds.marker, end } (labelAt bounds.marker offset))
       children
     labels
-      | fresh = if Array.null children then offsets else Array.sortWith coversChild offsets
+      | fresh && (node == Care || Array.null children) = offsets
+      | fresh = Array.sortWith coversChild offsets
       | otherwise = Array.sortWith
         (Geometry.distanceBetween bounds.label.center <<< _.center <<< labelAt bounds.marker)
         offsets
@@ -131,7 +150,7 @@ placeNode { viewport, region, margin, spacing, search }
       if Just b.marker == parent then Nothing else Just (visible b.marker b.radius)
     fixed = Array.mapMaybe visibleObstacle placed
     centerMarker = _.bounds.marker <$> findNode placed Care
-    -- Prefer outward growth on first layout. Reattached branches stay near their new parent.
+    -- A reattached branch near Care can look connected to the wrong parent
     ambiguous marker center
       | (describe node).mainParent == Just Care && Just center /= parent =
         Geometry.distanceBetween center marker < Geometry.distanceBetween origin marker
@@ -139,11 +158,11 @@ placeNode { viewport, region, margin, spacing, search }
       | otherwise = false
     neighbour line
       | Just line.start == parent = Just (Geometry.offsetFrom origin line.end)
-      -- During a move also avoid folding back onto the new parent’s incoming link.
+      -- A branch can fold back over its new parent’s incoming link
       | local && Just line.end == parent = Just (Geometry.offsetFrom origin line.start)
       | otherwise = Nothing
     neighbours = if resizing then [] else Array.mapMaybe neighbour lines
-    -- Prefer a 15 degree gap between siblings (tan 15° ≈ 0.27).
+    -- A 15° gap keeps sibling lines distinct (tan 15° ≈ 0.27)
     crowded marker = do
       let
         Offset u = Geometry.offsetFrom origin marker
@@ -189,15 +208,13 @@ placeNode { viewport, region, margin, spacing, search }
           Nothing -> best
           Just offset -> { marker, label: labelAt marker offset, issue }
     fallback = { marker: bounds.marker, label: labelAt bounds.marker above, issue: NoRoom }
-    -- A golden-angle spiral samples the disk evenly without sorting a grid.
-    -- Crowded is only a preference within this search, never a reason to rerun the layout.
+    -- A golden-angle spiral samples the disk evenly without sorting a grid
     spiral index best
       | best.issue == Clear = best
-      -- Keep the scaled layout, even if an existing connection crosses another.
+      -- Keep the scaled layout, even if an existing connection crosses another
       | resizing && index == 1 && best.issue < Ambiguous = best
-      -- Bound the extra work for better angles, even in a thorough search.
+      -- Tight angles alone should never trigger a full layout retry
       | best.issue == Crowded && index > 24 = best { issue = Clear }
-      -- If the usual disk is full, keep looking before falling back to an unplaced seed.
       | index > limit && (best.issue /= NoRoom || index > thoroughLimit) = best
       | otherwise = spiral (index + 1) (check best point)
         where
@@ -230,7 +247,9 @@ shuffle seed canvas measured = foldl tryMove initial options.candidates
     guard (Array.length moves < options.count)
     guard (not (Array.any (overlaps connections child) moves))
     -- Include carried leaves in the four-marker limit
-    guard (size child + sum (map (size <<< _.child) moves) <= 4)
+    let
+      Additive carried = foldMap (Additive <<< size <<< _.child) moves
+    guard (size child + carried <= 4)
     next <- reconnect connections edge
     let
       result = place (Branch child Quick) canvas (branches next) (Pixels spacing) layout
@@ -264,7 +283,7 @@ place search canvas@{ viewport } graph (Pixels spacing) measured = do
     parentBounds plan parentNode = _.bounds <$> (parentNode >>= findNode plan.placed)
     reserve plan parent item@{ node, bounds } issue = do
       let
-        -- On phones the contact group already has its own region.
+        -- On phones the contact group already has its own region
         boxes = if node == Care && viewport == Desktop then map pad plan.boxes else plan.boxes
         edge = parent <#> \b -> { start: b.marker, end: bounds.marker }
       { worst: max issue plan.worst
@@ -280,7 +299,7 @@ place search canvas@{ viewport } graph (Pixels spacing) measured = do
         separation
           | contact item.node = spacing * 0.75
           | Branch _ _ <- search = spacing
-          -- Keep enough room for labels on branches deepened by reconnecting.
+          -- Keep enough room for labels on branches deepened by reconnecting
           | otherwise = spacing * 2.0 / toNumber (min 4 (Array.length (graph.path item.node)))
         region = regionFor canvas graph item.node
         rules = { viewport, search, region, margin: inset, spacing: separation }
