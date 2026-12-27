@@ -3,6 +3,7 @@ module Browser.Gesture
   , GrabTarget(..)
   , Intent(..)
   , Drag
+  , Step
   , isTouch
   , intent
   , swipeDirection
@@ -17,7 +18,7 @@ module Browser.Gesture
 import Prelude
 
 import Control.Alternative (guard)
-import Data.Maybe (Maybe)
+import Data.Maybe (Maybe(..))
 import Data.Number (abs, exp)
 import Data.Time.Duration (Milliseconds(..))
 import Graph.Geometry
@@ -51,8 +52,8 @@ type Drag =
 elapsedSince :: Timestamp -> Timestamp -> Milliseconds
 elapsedSince start now = Milliseconds (now - start)
 
-initialFrameDuration :: Milliseconds
-initialFrameDuration = Milliseconds 16.0
+initialFrameDuration :: Number
+initialFrameDuration = 16.0
 
 tremorDelay :: Milliseconds
 tremorDelay = Milliseconds 60.0
@@ -97,56 +98,47 @@ dragOffset press point (Pixels scrollY) = do
 
 -- Comparing consecutive events would miss a slow drag
 withinMovementTolerance :: Position -> Position -> Boolean
-withinMovementTolerance anchor point = distanceBetween anchor point <= movementTolerance
-  where
-  movementTolerance = Pixels 3.0
+withinMovementTolerance anchor point = distanceBetween anchor point <= Pixels 3.0
 
 startDrag :: Position -> Timestamp -> Distance -> Drag
-startDrag position now scrollY = do
-  let
-    Milliseconds firstFrame = initialFrameDuration
-  { position, anchor: position, lastFrameAt: now - firstFrame, lastMovedAt: now, scrollY }
+startDrag position now scrollY =
+  { position, anchor: position, lastFrameAt: now - initialFrameDuration, lastMovedAt: now, scrollY }
 
 shouldMove :: Press -> Drag -> Position -> Timestamp -> Boolean
 shouldMove press drag position now = do
   let
     resting = elapsedSince drag.lastMovedAt now >= tremorDelay
-    tremor = isTouch press.input && resting && withinMovementTolerance drag.anchor position
+    -- A queued move may have crossed a target and returned before the next frame.
+    nearby = withinMovementTolerance drag.anchor
+    tremor = isTouch press.input && resting && nearby drag.position && nearby position
   position /= drag.position && not tremor
 
-trackMovement ::
-  Drag ->
-  Timestamp ->
-  Distance ->
-  { movement :: Drag
-  , elapsed :: Milliseconds
-  , stationaryFor :: Milliseconds
-  , paused :: Boolean
-  , resuming :: Boolean
-  }
-trackMovement drag now scrollY = do
+type Step = { movement :: Drag, elapsed :: Maybe Milliseconds, tracking :: Boolean }
+
+trackMovement :: Press -> Drag -> Timestamp -> Distance -> Step
+trackMovement press drag now scrollY = do
   let
-    tracking = drag { lastFrameAt = now, scrollY = scrollY }
+    frame = drag { lastFrameAt = now, scrollY = scrollY }
     -- Reset the anchor only once per pause so slow movements still add up
     previousStillTime = elapsedSince drag.lastMovedAt drag.lastFrameAt
     currentStillTime = elapsedSince drag.lastMovedAt now
     reachedRest = previousStillTime < tremorDelay && currentStillTime >= tremorDelay
+    -- Applying the touch tolerance to a slow mouse drag repeatedly stops the springs.
+    moved
+      | isTouch press.input = not (withinMovementTolerance drag.anchor drag.position)
+      | otherwise = drag.position /= drag.anchor
     next
-      | scrollY /= drag.scrollY || not (withinMovementTolerance drag.anchor drag.position) =
-        tracking { anchor = drag.position, lastMovedAt = now }
-      | reachedRest = tracking { anchor = drag.position }
-      | otherwise = tracking
+      | scrollY /= drag.scrollY || moved = frame { anchor = drag.position, lastMovedAt = now }
+      | reachedRest = frame { anchor = drag.position }
+      | otherwise = frame
     pauseAfter = Milliseconds 36.0
     stationaryFor = elapsedSince next.lastMovedAt now
-    paused = stationaryFor >= pauseAfter
-    resuming = currentStillTime >= pauseAfter && not paused
-    elapsed = elapsedSince drag.lastFrameAt now
-  { movement: next
-  , elapsed: if resuming then min elapsed initialFrameDuration else elapsed
-  , stationaryFor
-  , paused
-  , resuming
-  }
+    elapsed
+      | stationaryFor >= pauseAfter = Nothing
+      | currentStillTime >= pauseAfter || drag.lastFrameAt < drag.lastMovedAt =
+        Just (Milliseconds initialFrameDuration)
+      | otherwise = Just (elapsedSince drag.lastFrameAt now)
+  { movement: next, elapsed, tracking: stationaryFor < tremorDelay }
 
 -- Starting near the edge alone shouldn't scroll the page
 autoScroll ::

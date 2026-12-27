@@ -7,17 +7,13 @@ module Physics.Simulation
   , retarget
   , continueReturn
   , returning
-  , nudge
-  , resume
   , hover
   , tickHover
-  , rippling
+  , animating
   , drag
-  , follow
   , release
   , startSettling
   , settle
-  , paint
   , placements
   )
   where
@@ -71,7 +67,8 @@ import Physics.Spacing as Spacing
 type Environment =
   { width :: Number, height :: Number, gutter :: Number, viewport :: Viewport, reduced :: Boolean }
 
-type Settling = { startedAt :: Milliseconds, duration :: Milliseconds }
+newtype Settling =
+  Settling { startedAt :: Milliseconds, duration :: Milliseconds, origins :: Array NodeState }
 
 type NodeState = Spacing.Body (start :: Position, velocity :: Velocity)
 
@@ -83,10 +80,8 @@ newtype World =
   World
     { environment :: Environment
     , region :: Contain.Region
-    , simulated :: Array NodeState
-    , displayed :: Array NodeState
-    , interrupted :: Maybe { clock :: Settling, origins :: Array NodeState }
-    , pending :: Maybe Milliseconds
+    , bodies :: Array NodeState
+    , interrupted :: Maybe Settling
     , paintedAt :: Milliseconds
     , links :: Array Spring
     , maxDragDistance :: Distance
@@ -110,14 +105,11 @@ prepare environment measured = do
       , nodeOffset: zeroOffset
       , velocity: stationary
       }
-    simulated = Array.mapWithIndex body measured
   World
     { environment
     , region
-    , simulated
-    , displayed: simulated
+    , bodies: Array.mapWithIndex body measured
     , interrupted: Nothing
-    , pending: Nothing
     , paintedAt: mempty
     , links: []
     , maxDragDistance: Pixels 0.0
@@ -128,14 +120,14 @@ branch :: Array NodeState -> Array NodeState
 branch = Array.filter (\body -> body.relation /= Motion.Independent)
 
 springs :: Connections -> Array NodeState -> Array Spring
-springs connections simulated = Array.catMaybes (Array.mapWithIndex connect simulated)
+springs connections bodies = Array.catMaybes (Array.mapWithIndex connect bodies)
   where
   connect childIndex child
     | not (Motion.isDescendant child.relation) = Nothing
     | otherwise = do
       parent <- parentOf connections child.node
-      source <- Array.findIndex (\body -> body.node == parent) simulated
-      parentBody <- Array.index simulated source
+      source <- Array.findIndex (\body -> body.node == parent) bodies
+      parentBody <- Array.index bodies source
       let
         restLength = distanceBetween parentBody.home.marker child.home.marker
       pure { source, target: childIndex, restLength }
@@ -151,22 +143,19 @@ grab connections held settling (World world) = do
       Ripple.Passing _ Nothing -> body
       Ripple.Ready -> body
       Ripple.Latched -> body
-    simulated = world.displayed <#> \displayedBody -> do
+    bodies = world.bodies <#> \original -> do
       let
-        relation = Motion.relation connections held displayedBody.node
-        body = if relation == Motion.Held then grip displayedBody else displayedBody
+        relation = Motion.relation connections held original.node
+        body = if relation == Motion.Held then grip original else original
       body { start = marker body, velocity = stationary, relation = relation }
     displaced body = body.relation == Motion.Independent && not (atHome body)
-    interrupted = settling >>= \clock ->
-      if Array.any displaced simulated then Just { clock, origins: world.simulated } else Nothing
+    interrupted = if Array.any displaced bodies then settling else Nothing
   World
     $ world
-        { simulated = simulated
-        , displayed = simulated
-        , links = if world.environment.reduced then [] else springs connections (branch simulated)
+        { bodies = bodies
+        , links = if world.environment.reduced then [] else springs connections (branch bodies)
         , interrupted = interrupted
         , maxDragDistance = Pixels 0.0
-        , paintedAt = mempty
         }
 
 -- Settle from what was on screen when the connection changed
@@ -179,13 +168,12 @@ retarget { previous, destination: World destination } = do
         next =
           fit destination.environment (destinationBody { relation = previousBody.relation }) offset
       next { labelShift = Labels.retargetLabelShift { previous: previousBody, destination: next } }
-    simulated = Array.zipWith move (visible previous) destination.simulated
-  World $ destination { simulated = simulated, displayed = simulated }
+    bodies = Array.zipWith move (visible previous) destination.bodies
+  World $ destination { bodies = bodies }
 
 marker :: NodeState -> Position
 marker body = translate body.home.marker body.nodeOffset
 
--- Fit from the last displayed direction, except while the held dot is tracking input.
 fit :: Environment -> NodeState -> Offset -> NodeState
 fit environment body nodeOffset =
   body
@@ -214,7 +202,7 @@ hover (World world) now from to = do
     pass = sweep Ripple.Pointer now from to
     approach = sweep Ripple.ProjectPointer now from to
     respond body = if isProject body.node then approach body else pass body
-  World $ world { displayed = map respond world.displayed }
+  World $ world { bodies = map respond world.bodies }
 
 advanceWave :: Milliseconds -> NodeState -> NodeState
 advanceWave now body
@@ -223,14 +211,16 @@ advanceWave now body
 
 tickHover :: World -> Milliseconds -> World
 tickHover (World world) now =
-  World $ world { displayed = map (advanceWave now) world.displayed, paintedAt = now }
+  World $ world { bodies = map (advanceWave now) world.bodies, paintedAt = now }
 
-rippling :: World -> Boolean
-rippling (World world) = Array.any (Ripple.active <<< _.wave) world.displayed
+animating :: World -> Boolean
+animating (World world) = isJust world.interrupted || Array.any active world.bodies
+  where
+  active body = Ripple.active body.wave || body.labelShift /= zeroOffset
 
 -- Keep ripples out of the springs and count the dot's motion only once
 visible :: World -> Array NodeState
-visible (World world) = map (applyWave world.region world.paintedAt) world.displayed
+visible (World world) = map (applyWave world.region world.paintedAt) world.bodies
 
 applyWave :: Contain.Region -> Milliseconds -> NodeState -> NodeState
 applyWave region now body = case body.wave of
@@ -250,97 +240,48 @@ applyWave region now body = case body.wave of
 placements :: World -> Array Located
 placements simulation@(World world) = Spacing.placements world.paintedAt (visible simulation)
 
--- Several pointer events can land in one frame
-paint :: Milliseconds -> World -> World
-paint now@(Milliseconds time) simulation@(World world) = case world.pending of
-  Nothing -> simulation
-  Just age -> do
-    let
-      Milliseconds last = world.paintedAt
-      frames = if last == 0.0 then 1.0 else clamp 0.01 2.0 ((time - last) / (1000.0 / 60.0))
-      held = map marker <<< Array.find (\b -> b.relation == Motion.Held)
-      pass =
-        fromMaybe identity $ sweep Ripple.Drag now <$> held world.displayed <*> held world.simulated
-      display previous =
-        followGoal world.environment world.region age frames (pass (advanceWave now previous))
-      displayed = Array.zipWith display world.displayed world.simulated
-    World $ world { displayed = displayed, paintedAt = now, pending = Nothing }
-
-followGoal ::
-  Environment -> Contain.Region -> Milliseconds -> Number -> NodeState -> NodeState -> NodeState
-followGoal environment region (Milliseconds age) frames previous goal
-  | goal.relation == Motion.Independent = previous
-  | otherwise = do
-    let
-      shifted body shift = do
-        let
-          rest = if distance shift < Pixels 0.025 || age > 320.0 then zeroOffset else shift
-        body { labelShift = Labels.confineLabel region body rest }
-    if goal.relation == Motion.Held
-    then shifted (goal { wave = previous.wave }) (scale (pow 0.8 frames) previous.labelShift)
-    else do
-      let
-        step = offsetFrom (marker previous) (marker goal)
-        retention = if age < 36.0 then 0.58 else 0.65
-        behind = limit (Pixels 10.0) (scale (pow retention frames) step)
-        offset
-          | distance step < Pixels 0.04 || age > 300.0 = goal.nodeOffset
-          | otherwise = addOffsets goal.nodeOffset (scale (-1.0) behind)
-        next = fit environment previous offset
-        moved = offsetFrom (marker next) (marker previous)
-        Offset lag = limit (Pixels 4.0) (scale (0.48 / frames) moved)
-        Offset prior = previous.labelShift
-      shifted next (Offset (lerpPoint lag prior (pow 0.55 frames)))
-
 drag ::
   World ->
-  { elapsed :: Milliseconds, pointer :: Offset, still :: Milliseconds, target :: Maybe Node } ->
+  { now :: Milliseconds, elapsed :: Maybe Milliseconds, pointer :: Offset, target :: Maybe Node } ->
   Effect World
-drag simulation@(World world) { elapsed, pointer, still, target }
-  | world.environment.reduced = pure $ nudge simulation pointer still
-  | otherwise = case Array.find (\body -> body.relation == Motion.Held) world.simulated of
+drag simulation@(World world) { now, elapsed, pointer, target } =
+  case Array.find (\body -> body.relation == Motion.Held) world.bodies of
     Nothing -> pure simulation
     Just held -> do
       let
-        destination = target >>= \node -> marker <$> findNode world.displayed node
+        reduced = world.environment.reduced
+        destination = target >>= \node -> marker <$> findNode world.bodies node
         raw = translate held.start pointer
         pullTo goal = Magnet.attract { target: goal, marker: raw }
-        point = confine world.region held (maybe raw pullTo destination)
+        point = confine world.region held (if reduced then raw else maybe raw pullTo destination)
         pull = offsetFrom held.start point
-        maxDragDistance = max world.maxDragDistance (distance pull)
-        next = world { maxDragDistance = maxDragDistance, pending = Just still }
-        dt = clamp (Milliseconds 0.25) (Milliseconds 24.0) elapsed
-      -- Hylograph mutates particles, so each tick needs a fresh set
-      particles <- map (prepareParticle point dt) <$> pure (branch world.simulated)
-      applyForces (World next) pull dt particles
-      Tick.integrate 1.0 particles
-      let
-        update particle = Tuple particle.body.index (updateParticle (World next) dt particle)
-        simulated = Array.updateAtIndices (map update particles) world.simulated
-      pure $ World $ next { simulated = simulated }
-
--- Move only the held dot during a pause or with reduced motion
-nudge :: World -> Offset -> Milliseconds -> World
-nudge (World world) pointer still = do
-  let
-    move body
-      | body.relation /= Motion.Held = body
-      | otherwise = fit world.environment body
-        (offsetFrom body.home.marker (confine world.region body (translate body.start pointer)))
-    simulated = map move world.simulated
-  World
-    $ if world.environment.reduced
-      then world { simulated = simulated, displayed = simulated }
-      else world { simulated = simulated, pending = Just still }
-
--- A paused branch has no momentum left when the pointer starts moving again
-resume :: World -> World
-resume (World world) =
-  World $ world { simulated = map _ { velocity = stationary } world.simulated, paintedAt = mempty }
-
--- Keep following the last goal without re-solving the branch
-follow :: World -> Milliseconds -> World
-follow (World world) still = World $ world { pending = Just still }
+        pass = sweep Ripple.Drag now (marker held) point
+        advance body
+          | body.relation == Motion.Held =
+            fit world.environment (advanceWave now body) (offsetFrom body.home.marker point)
+          | reduced = body
+          | otherwise = pass (advanceWave now body)
+        Milliseconds time = now
+        Milliseconds previous = world.paintedAt
+        frame = clamp 0.25 24.0 (time - previous)
+        stop body
+          | body.relation == Motion.Independent = body
+          | otherwise = body { labelShift = easeLabel frame body zeroOffset, velocity = stationary }
+        bodies = map advance world.bodies
+        next =
+          world { maxDragDistance = max world.maxDragDistance (distance pull), paintedAt = now }
+      case if reduced then Nothing else elapsed of
+        Nothing -> pure $ World $ next { bodies = map stop bodies }
+        Just duration -> do
+          let
+            dt = clamp (Milliseconds 0.25) (Milliseconds 24.0) duration
+          -- Hylograph mutates particles, so each tick needs a fresh set.
+          particles <- map (prepareParticle dt) <$> pure (branch bodies)
+          applyForces (World next) pull dt particles
+          Tick.integrate 1.0 particles
+          let
+            update particle = Tuple particle.body.index (updateParticle (World next) dt particle)
+          pure $ World $ next { bodies = Array.updateAtIndices (map update particles) bodies }
 
 release :: Maybe Spacing.ConnectionPreview -> World -> World
 release target simulation@(World world) = do
@@ -355,8 +296,7 @@ release target simulation@(World world) = do
           Just _ -> body.labelShift
           Nothing -> body.labelShift
       body { wave = Ripple.Ready, velocity = stationary, labelShift = labelShift }
-    simulated = map capturePose (visible simulation)
-  World $ world { simulated = simulated, displayed = simulated, interrupted = Nothing }
+  World $ world { bodies = map capturePose (visible simulation), interrupted = Nothing }
 
 returning :: World -> Boolean
 returning (World world) = isJust world.interrupted
@@ -365,7 +305,7 @@ returning (World world) = isJust world.interrupted
 continueReturn :: Milliseconds -> World -> World
 continueReturn now simulation@(World world) = case world.interrupted of
   Nothing -> simulation
-  Just { clock, origins } -> do
+  Just clock@(Settling { origins }) -> do
     let
       progress = progressAt now clock
       restore = settlingPose world.environment world.region progress
@@ -374,29 +314,25 @@ continueReturn now simulation@(World world) = case world.interrupted of
         | otherwise = (restore origin) { relation = Motion.Independent, wave = body.wave }
       interrupted = if progress >= 1.0 then Nothing else world.interrupted
     World
-      $ world
-          { displayed = Array.zipWith advanceBody origins world.displayed
-          , interrupted = interrupted
-          }
+      $ world { bodies = Array.zipWith advanceBody origins world.bodies, interrupted = interrupted }
 
 startSettling :: Milliseconds -> World -> Settling
 startSettling startedAt (World world) = do
   let
-    travel = foldl (\d body -> max d (distance body.nodeOffset)) (Pixels 0.0) world.displayed
-  { startedAt, duration: Motion.settlingDuration travel }
+    travel = foldl (\d body -> max d (distance body.nodeOffset)) (Pixels 0.0) world.bodies
+  Settling { startedAt, duration: Motion.settlingDuration travel, origins: world.bodies }
 
 progressAt :: Milliseconds -> Settling -> Progress
-progressAt (Milliseconds now) { startedAt: Milliseconds start, duration: Milliseconds duration } =
+progressAt (Milliseconds now)
+  (Settling { startedAt: Milliseconds start, duration: Milliseconds duration }) =
   clamp 0.0 1.0 ((now - start) / duration)
 
 settle :: Milliseconds -> Settling -> World -> Maybe World
-settle now clock (World world) = do
+settle now clock@(Settling { origins }) (World world) = do
   let
     progress = progressAt now clock
     restore = settlingPose world.environment world.region progress
-  if progress >= 1.0
-  then Nothing
-  else Just $ World $ world { displayed = map restore world.simulated }
+  if progress >= 1.0 then Nothing else Just $ World $ world { bodies = map restore origins }
 
 settlingPose :: Environment -> Contain.Region -> Progress -> NodeState -> NodeState
 settlingPose environment region progress body = do
@@ -414,12 +350,12 @@ confine region body (Position { x, y }) = do
     r = body.home.radius + 4.0
   Position (Contain.project region 0.0 r r x y)
 
-prepareParticle :: Position -> Milliseconds -> NodeState -> Particle
-prepareParticle point elapsed@(Milliseconds dt) body = do
+prepareParticle :: Milliseconds -> NodeState -> Particle
+prepareParticle elapsed@(Milliseconds dt) body = do
   let
     held = body.relation == Motion.Held
     pin coord = if held then notNull coord else null
-    Position position = if held then point else marker body
+    Position position = marker body
     Velocity velocity = body.velocity
     carry = if held then 0.0 else dt * (Motion.spring elapsed body.relation).retention
   { x: position.x
@@ -486,6 +422,15 @@ applyForces (World world) pull elapsed particles = do
     Link.apply (Link.initialize links random particles world.links) strength
     when spreading $ separateDescendants strength followers
 
+-- Regrabbing a label mid-return can leave it on the opposite side of its marker.
+easeLabel :: Number -> NodeState -> Offset -> Offset
+easeLabel dt body target@(Offset goal)
+  | target == zeroOffset && distance body.labelShift < Pixels 0.25 = zeroOffset
+  | otherwise = Offset $ lerpPoint goal prior (pow retention (dt / (1000.0 / 60.0)))
+    where
+    Offset prior = body.labelShift
+    retention = if body.relation == Motion.Held then 0.8 else 0.5
+
 updateParticle :: World -> Milliseconds -> Particle -> NodeState
 updateParticle (World world) (Milliseconds dt) particle@{ body } = do
   let
@@ -494,6 +439,7 @@ updateParticle (World world) (Milliseconds dt) particle@{ body } = do
     offset = offsetFrom body.home.marker position
     component axis impulse = if axis point /= axis raw then 0.0 else impulse / dt
     velocity = Velocity { x: component _.x particle.vx, y: component _.y particle.vy }
-  if body.relation == Motion.Held
-  then fit world.environment body offset
-  else body { nodeOffset = offset, velocity = velocity }
+    next = fit world.environment body offset
+    lag = scale (-12.0 / dt) (offsetFrom (marker body) position)
+    shift = easeLabel dt body (limit (Pixels 4.0) lag)
+  next { velocity = velocity, labelShift = Labels.confineLabel world.region next shift }

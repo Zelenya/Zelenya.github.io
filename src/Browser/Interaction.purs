@@ -86,9 +86,6 @@ samePointer first second = runFn2 samePointerImpl first second
 data InteractionEnd = Released | Cancelled
   derive (Eq)
 
-data DragUpdate = InputSample | AnimationFrame
-  derive (Eq)
-
 data PressOrigin = FromIdle | DuringSettling
 
 type DraggedBranch = { node :: Node, availableParents :: Array Node }
@@ -97,13 +94,11 @@ type ActiveDrag =
   { branch :: DraggedBranch
   , press :: Press
   , movement :: Gesture.Drag
+  , drawn :: Position
   , preview :: Maybe Spacing.ConnectionPreview
   }
 
 data Phase = Idle | Pressed Node Press PressOrigin | Dragging ActiveDrag | Settling Sim.Settling
-
-followDuration :: Milliseconds
-followDuration = Milliseconds 335.0
 
 readBrowserSnapshot :: Window.Window -> Effect BrowserSnapshot
 readBrowserSnapshot win = ado
@@ -321,7 +316,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
           let
             next = Sim.hover world (Milliseconds now) from local
           save Idle next
-          when (Sim.rippling next) requestFrame
+          when (Sim.animating next) requestFrame
     tick snapshot = do
       { phase, world } <- Ref.read state
       let
@@ -329,7 +324,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
         tickHover = do
           let
             next = Sim.tickHover world now
-          if Sim.rippling next
+          if Sim.animating next
           then render phase next *> requestFrame
           else save phase next *> view.rest
       case phase of
@@ -340,16 +335,37 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
             next = Sim.continueReturn now world
           render phase next
           when (Sim.returning next) requestFrame
-        Dragging active -> updateDrag AnimationFrame snapshot world active
+        Dragging active@{ press, movement, preview, branch } -> do
+          let
+            Pixels scrollBy = Gesture.autoScroll press movement
+              { now: snapshot.now, height: snapshot.height, previewing: isJust preview }
+            scrolling = environment.viewport == Mobile && scrollBy /= 0.0
+          scrollY <-
+            if scrolling
+            then Window.scrollBy 0 (Int.round scrollBy) win *> (Pixels <$> Window.scrollY win)
+            else pure snapshot.scrollY
+          { pose, items, target, step } <- updateDrag snapshot.now scrollY world active
+          let
+            connection = target <#> \choice -> { child: branch.node, parent: choice.node }
+            tracked =
+              active { movement = step.movement, drawn = movement.position, preview = target }
+          save (Dragging tracked) pose
+          view.render connection (map (maybe _.pose Spacing.highlight target) items)
+          when (step.tracking || Sim.animating pose) requestFrame
         Settling settling -> case Sim.settle now settling world of
           -- Tab may have moved focus to a different branch during the return
           Nothing -> reset *> view.revealFocus
           Just next -> render phase next *> requestFrame
 
-    previewDrag now world { branch, press, movement, preview } = do
+    updateDrag now scrollY world { branch, press, movement, preview } = do
       let
+        pointer = Gesture.dragOffset press movement.position scrollY
+        step = Gesture.trackMovement press movement now scrollY
         time = Milliseconds now
-        pose = Sim.continueReturn time (Sim.paint time world)
+      next <-
+        Sim.drag world { now: time, pointer, elapsed: step.elapsed, target: map _.node preview }
+      let
+        pose = Sim.continueReturn time next
         items = Sim.placements pose
         target
           | Array.null branch.availableParents = Nothing
@@ -357,54 +373,20 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
             let
               intent =
                 { viewport: environment.viewport
-                , pointer: view.localPoint movement.position movement.scrollY
-                , travel: distance (Gesture.dragOffset press movement.position movement.scrollY)
+                , pointer: view.localPoint movement.position scrollY
+                , travel: distance pointer
                 , held: branch.node
                 , previous: map _.node preview
                 , availableParents: branch.availableParents
                 }
             Spacing.placeTargetLabel environment items preview <$> Magnet.selectTarget intent items
-      { pose, items, target }
-
-    updateDrag update snapshot world active@{ branch, press, movement, preview } = do
-      let
-        Pixels scrollBy = Gesture.autoScroll press movement
-          { now: snapshot.now, height: snapshot.height, previewing: isJust preview }
-        -- Keep scrolling even when one frame's movement rounds to zero
-        scrolling = environment.viewport == Mobile && scrollBy /= 0.0
-      scrollY <-
-        if scrolling
-        then Window.scrollBy 0 (Int.round scrollBy) win *> (Pixels <$> Window.scrollY win)
-        else pure snapshot.scrollY
-      let
-        pointer = Gesture.dragOffset press movement.position scrollY
-        step = Gesture.trackMovement movement snapshot.now scrollY
-        tracked = active { movement = step.movement }
-      next <-
-        if not step.paused || environment.reduced
-        then Sim.drag (if step.resuming then Sim.resume world else world)
-          { elapsed: step.elapsed, pointer, still: step.stationaryFor, target: map _.node preview }
-        else case update of
-          InputSample -> pure (Sim.nudge world pointer step.stationaryFor)
-          AnimationFrame -> pure (Sim.follow world step.stationaryFor)
-      if update == InputSample && not environment.reduced
-      then save (Dragging tracked) next *> requestFrame
-      else do
-        let
-          { pose, items, target } = previewDrag snapshot.now next tracked
-          connection = target <#> \choice -> { child: branch.node, parent: choice.node }
-        save (Dragging (tracked { preview = target })) pose
-        view.render connection (map (maybe _.pose Spacing.highlight target) items)
-        let
-          following = step.stationaryFor < followDuration || Sim.rippling pose || Sim.returning pose
-        when (following && (scrolling || not environment.reduced)) requestFrame
+      pure { pose, items, target, step }
 
     scrolled snapshot = do
       clearPreviousPointer
-      { phase, world } <- Ref.read state
+      { phase } <- Ref.read state
       case phase of
-        Dragging active -> when (snapshot.scrollY /= active.movement.scrollY)
-          $ updateDrag InputSample snapshot world active
+        Dragging active -> when (snapshot.scrollY /= active.movement.scrollY) requestFrame
         Pressed _ _ _ -> pure unit
         Settling _ -> pure unit
         Idle -> view.restoreFeedback
@@ -486,8 +468,9 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
           then reset
           else do
             let
-              settling = Sim.startSettling (Milliseconds now) pose
-            save (Settling settling) (Sim.release Nothing pose)
+              released = Sim.release Nothing pose
+              settling = Sim.startSettling (Milliseconds now) released
+            save (Settling settling) released
             requestFrame
         matches press = maybe true (samePointer press.pointerId) id
       case phase of
@@ -496,28 +479,31 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
           case origin of
             FromIdle -> save Idle world *> view.restoreFeedback
             DuringSettling -> release world
-        Dragging active@{ branch, press } -> when (matches press) do
-          -- A quick release can arrive before the first animation frame
-          let
-            result = previewDrag now world active
-          joined <- case reason, result.target of
-            Released, Just choice ->
-              connect (Sim.release result.target result.pose) branch.node choice.node
+        Dragging active@{ branch, press, movement } -> when (matches press) do
+          -- Only flush unseen input. An extra physics step can change the visible target.
+          scrollY <- Pixels <$> Window.scrollY win
+          { pose, target } <-
+            if movement.position == active.drawn && scrollY == movement.scrollY
+            then pure { pose: world, target: active.preview }
+            else updateDrag now scrollY world active <#> \result ->
+              { pose: result.pose, target: result.target }
+          joined <- case reason, target of
+            Released, Just choice -> connect (Sim.release target pose) branch.node choice.node
             Released, Nothing -> pure false
             Cancelled, _ -> pure false
           unless joined do
-            unless environment.reduced $ view.render Nothing (map _.pose result.items)
-            release result.pose
+            unless environment.reduced $ view.render Nothing (map _.pose (Sim.placements pose))
+            release pose
         Idle -> do
           clearPreviousPointer
-          when (not (isJust id) && Sim.rippling world) reset
+          when (not (isJust id) && Sim.animating world) reset
         Settling _ -> pure unit
     move event position snapshot = do
       { phase, world } <- Ref.read state
       let
         id = Pointer.pointerId event
         fromOwner press = samePointer press.pointerId id
-        advance = updateDrag InputSample snapshot
+        advance pose active = save (Dragging active) pose *> requestFrame
       case phase of
         Pressed node press origin -> when (fromOwner press) case Gesture.intent press position of
           Tap -> pure unit
@@ -526,17 +512,13 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
             Ref.write true suppressClick
             let
               branch = { node, availableParents: availableParents connections node }
+              movement = Gesture.startDrag position snapshot.now snapshot.scrollY
               grabbed = case origin of
                 FromIdle -> Sim.grab connections node Nothing world
                 DuringSettling -> world
             view.art.cancel
             view.hold node branch.availableParents
-            advance grabbed
-              { branch
-              , press
-              , movement: Gesture.startDrag position snapshot.now snapshot.scrollY
-              , preview: Nothing
-              }
+            advance grabbed { branch, press, movement, drawn: press.start, preview: Nothing }
         Dragging active@{ press, movement } ->
           when (fromOwner press && Gesture.shouldMove press movement position snapshot.now) do
             advance world (active { movement = movement { position = position } })
