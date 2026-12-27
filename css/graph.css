@@ -219,7 +219,7 @@ small {
 }
 
 /* Keep the names available to screen readers and layout measurements. */
-.interactive .link:not(#cv, .traced, .held, :has(:focus-visible)) .label {
+.interactive .link:not(#cv, .traced, .held, .art-node, :has(:focus-visible)) .label {
   opacity: 0;
   pointer-events: none;
 }
@@ -326,7 +326,7 @@ li[tabindex], a, .care button { scroll-margin-block: 68px; }
   width: calc(var(--diameter) + 16px);
 }
 
-main:has(li.traced) line:not(.traced) { opacity: .36; }
+main:where(:not(.exploring-art)):has(li.traced) line:not(.traced) { opacity: .36; }
 line.traced {
   stroke: var(--cream);
   stroke-width: 2.4;
@@ -488,6 +488,48 @@ main:not(.moving) .label { z-index: 1; }
 
 @media (prefers-reduced-motion: no-preference) {
   .restored .care .mark { animation: heartbeat 720ms ease-in-out; }
+}
+
+/* Art exploration */
+
+.interactive #art .label { cursor: pointer; }
+.interactive #art { -webkit-tap-highlight-color: transparent; }
+.exploring-art li:not(.art-node, :focus-visible, :has(:focus-visible), :hover) { opacity: .54; }
+.exploring-art .art-node { z-index: 5; }
+.exploring-art #art.traced .mark { box-shadow: none; }
+.exploring-art line:not(.art-edge) { opacity: .25; }
+.exploring-art line.art-edge { stroke: var(--pink); opacity: 1; stroke-width: 2.2px; }
+main.exploring-art line:is(.joined, .playing) { animation: none; }
+
+@media (prefers-reduced-motion: no-preference) {
+  main.interactive:not(.moving) li { transition: opacity 200ms; }
+  /* The paths use resting positions. Highlight immediately, then draw once the graph settles. */
+  .moving .art-ink { display: none; }
+  main:not(.moving) .art-node:not(.care) .mark {
+    animation: art-bounce 340ms var(--art-arrival, 0ms) ease-in-out;
+  }
+  .art-ink {
+    fill: none;
+    stroke: var(--cream);
+    stroke-width: 2.4;
+    stroke-linecap: round;
+    stroke-dasharray: 1;
+    animation: draw-line 520ms linear both;
+  }
+}
+
+@keyframes art-bounce {
+  0%, 100% { transform: none; }
+  25% { transform: scale(1.21, .76); }
+  50% { transform: scale(.91, 1.19); }
+  75% { transform: scale(1.07, .96); }
+}
+
+@keyframes draw-line {
+  from { stroke-dashoffset: 1; }
+  65% { stroke-dashoffset: 0; }
+  84% { opacity: 1; }
+  to { opacity: 0; }
 }
 
 /* Drawing playback */

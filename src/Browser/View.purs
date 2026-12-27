@@ -1,4 +1,4 @@
-module Browser.View (View, Drawing, Page, bindPage, useFallbackFont, createView) where
+module Browser.View (View, Drawing, Page, ArtControls, bindPage, useFallbackFont, createView) where
 
 import Prelude
 
@@ -7,15 +7,18 @@ import Browser.Feedback as Feedback
 import Control.Alt ((<|>))
 import Control.Monad.Maybe.Trans (MaybeT(..), lift, runMaybeT)
 import Data.Array as Array
-import Data.Foldable (for_)
+import Data.Foldable (for_, intercalate)
 import Data.Int as Int
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Number (abs)
+import Data.Number.Format (toString)
 import Data.Time.Duration (Milliseconds(..))
 import Data.Traversable (for)
 import Effect (Effect)
 import Effect.Ref as Ref
-import Effect.Uncurried (EffectFn3, runEffectFn3)
+import Effect.Timer as Timer
+import Effect.Uncurried (EffectFn2, EffectFn3, runEffectFn2, runEffectFn3)
+import Graph.Art as Art
 import Graph.Connections (Connections, edges, original, parentOf)
 import Graph.Connections as Connections
 import Graph.Entrance as Entrance
@@ -47,11 +50,13 @@ import Physics.Spacing
   , opacity
   )
 import Random.LCG (Seed)
+import Web.DOM.Document as Document
 import Web.DOM.Element (DOMRect, Element)
 import Web.DOM.Element as Element
 import Web.DOM.Node as DOM
 import Web.DOM.ParentNode (QuerySelector(..), querySelector)
 import Web.HTML (window)
+import Web.HTML.HTMLDocument as HTMLDocument
 import Web.HTML.HTMLElement as HTMLElement
 import Web.HTML.Window as Window
 
@@ -67,6 +72,7 @@ type View =
   , drawing :: Drawing
   , rearranged :: Boolean
   , feedback :: Feedback
+  , art :: ArtControls
   , restoreFeedback :: Effect Unit
   , localPoint :: Position -> Distance -> Position
   , moveFocus :: Node -> FocusMove -> Effect Unit
@@ -80,6 +86,7 @@ type View =
   , release :: Effect Unit
   }
 
+foreign import scrollByImpl :: EffectFn2 Number String Unit
 foreign import setStylePropertyImpl :: EffectFn3 Element String String Unit
 
 useFallbackFont :: Element -> Effect Unit
@@ -157,11 +164,12 @@ type LinePose =
   , selected :: Boolean
   }
 
-type LineElement = { line :: Element, drawn :: Ref.Ref (Maybe LinePose) }
+type LineElement = { child :: Node, line :: Element, drawn :: Ref.Ref (Maybe LinePose) }
 
 newtype Page =
   Page
     { canvas :: Element
+    , svg :: Element
     , careButton :: Element
     , announce :: String -> Effect Unit
     , elements :: Array NodeElement
@@ -194,7 +202,10 @@ bindPage canvas = runMaybeT do
             if editable then navigation <> " Shift+ArrowLeft Shift+ArrowRight" else navigation
         -- Allow arrow focus on static nodes without adding them to the Tab order
         unless (isJust native)
-          $ Element.setAttribute "tabindex" (if editable then "0" else "-1") item
+          $ Element.setAttribute "tabindex" (if editable || node == Art then "0" else "-1") item
+        when (node == Art) do
+          Element.setAttribute "role" "button" control
+          Element.setAttribute "aria-label" "Art, trace drawing projects" control
         Element.setAttribute "aria-keyshortcuts" shortcuts control
         for_ (parentOf connections node) \parent ->
           Element.setAttribute "aria-description"
@@ -203,7 +214,7 @@ bindPage canvas = runMaybeT do
   lines <- for (edges original) \{ child } -> do
     line <- find svg ("line[data-child=\"" <> (describe child).key <> "\"]")
     drawn <- lift $ Ref.new Nothing
-    pure { line, drawn }
+    pure { child, line, drawn }
   firstIdle <- lift $ Ref.new true
   destination <- lift $ Ref.new Nothing
   let
@@ -216,7 +227,7 @@ bindPage canvas = runMaybeT do
           runEffectFn3 setStylePropertyImpl old.item "--lean" ""
         for_ (next >>= findNode elements) \new -> setClass new.item "destination" true
         Ref.write next destination
-  pure $ Page { canvas, careButton, announce, elements, lines, select, firstIdle }
+  pure $ Page { canvas, svg, careButton, announce, elements, lines, select, firstIdle }
 
 measureNode :: DOMRect -> NodeElement -> Effect Measured
 measureNode canvas entry = ado
@@ -333,12 +344,73 @@ scaleNode before after old { node, bounds } = do
     label = bounds.label { center = translate point labelOffset }
   { node, bounds: Geometry.nodeBounds point bounds.radius label }
 
+type ArtControls = { explore :: Effect Unit, cancel :: Effect Unit }
+
+prepareStroke :: Page -> Document.Document -> Art.Stroke -> Effect DOM.Node
+prepareStroke (Page { svg, elements }) document stroke = do
+  let
+    time (Milliseconds ms) = toString ms <> "ms"
+    delay = Art.departure stroke
+  path <- Document.createElementNS (Element.namespaceURI svg) "path" document
+  Element.setAttribute "class" "art-ink" path
+  Element.setAttribute "pathLength" "1" path
+  Element.setAttribute "d" (Art.wavePath stroke) path
+  runEffectFn3 setStylePropertyImpl path "animation-delay" (time delay)
+  for_ (findNode elements stroke.to.node) \{ item } ->
+    runEffectFn3 setStylePropertyImpl item "--art-arrival" (time (delay <> Milliseconds 330.0))
+  pure (Element.toNode path)
+
+prepareArt :: Page -> Drawing -> Environment -> Effect ArtControls
+prepareArt page@(Page { canvas, svg, elements, lines, announce }) drawing { reduced } = do
+  win <- window
+  let
+    { bounds, connections } = drawing
+    strokes = Art.strokes connections bounds
+    children = map _.to.node strokes
+    members = [ Art, Care ] <> children
+    group = Array.mapMaybe (findNode bounds) members
+    items = Array.filter (\entry -> Array.elem entry.node members) elements
+    branchLines = Array.filter (\entry -> Array.elem entry.child members) lines
+    behavior = if reduced then "instant" else "smooth"
+    message =
+      if Array.null children
+      then "Art"
+      else "Art connects to " <> intercalate ", " (map (_.label <<< describe) children)
+  document <- HTMLDocument.toDocument <$> Window.document win
+  paths <- for (if reduced then [] else strokes) (prepareStroke page document)
+  timer <- Ref.new Nothing
+  let
+    highlight enabled = do
+      setClass canvas "exploring-art" enabled
+      for_ items \{ item } -> setClass item "art-node" enabled
+      for_ branchLines \{ line } -> setClass line "art-edge" enabled
+      for_ paths \path ->
+        (if enabled then DOM.appendChild else DOM.removeChild) path (Element.toNode svg)
+    cancel = Ref.read timer >>= flip for_ \id -> do
+      Timer.clearTimeout id
+      Ref.write Nothing timer
+      highlight false
+    explore = do
+      cancel
+      area <- Element.getBoundingClientRect canvas
+      height <- Int.toNumber <$> Window.innerHeight win
+      let
+        Pixels dy = Art.scrollOffset { top: area.top, height } group
+      when (abs dy > 1.0) $ runEffectFn2 scrollByImpl dy behavior
+      highlight true
+      announce message
+      -- A long return can delay the last bounce until almost 2.5 seconds after the tap.
+      moving <- Element.matches (QuerySelector ".moving") canvas
+      id <- Timer.setTimeout (if moving then 2600 else 2200) cancel
+      Ref.write (Just id) timer
+  pure { explore, cancel }
+
 createView ::
   Page ->
   { viewport :: Viewport, reduced :: Boolean, seed :: Seed, previousGraph :: Connections } ->
   Maybe Drawing ->
   Effect (Maybe View)
-createView (Page page) settings requested = runMaybeT do
+createView boundPage@(Page page) settings requested = runMaybeT do
   let
     { viewport, reduced, seed, previousGraph } = settings
     { canvas, elements, careButton, announce, lines, select } = page
@@ -389,6 +461,7 @@ createView (Page page) settings requested = runMaybeT do
   renderLines <- Array.zipWithA (prepareConnection environment endpoints) lines links
   feedback <- lift $ Feedback.create win
     { connections, elements, connectionElements, seed, reduced, firstIdle: page.firstIdle }
+  art <- lift $ prepareArt boundPage drawing environment
   lift do
     unless (reduced || isJust requested) $ prepareEntrance endpoints connectionElements
     setClass canvas "rearranged" rearranged
@@ -457,6 +530,7 @@ createView (Page page) settings requested = runMaybeT do
     , drawing
     , rearranged
     , feedback
+    , art
     , restoreFeedback
     , moveFocus
     , revealFocus

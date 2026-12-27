@@ -22,7 +22,7 @@ import Graph.Connections (Direction(..), availableParents, cycleParent, original
 import Graph.Geometry (Distance(..), Offset, Position(..), distance)
 import Graph.History as History
 import Graph.Layout (Viewport(..))
-import Graph.Model (Node(Care), describe, nodeForKey)
+import Graph.Model (Node(Art, Care), describe, nodeForKey)
 import Graph.Navigation (Arrow(..), FocusMove(..))
 import Graph.Placement (moveBranch, shuffle)
 import Hylograph.Transition.RAF as RAF
@@ -70,6 +70,7 @@ type Handlers =
   , scrolled :: BrowserSnapshot -> Effect Unit
   , cycle :: Node -> Direction -> Effect Boolean
   , care :: Effect Unit
+  , exploreArt :: Effect Unit
   , travel :: History.Direction -> Effect Boolean
   , dispose :: Effect Unit
   }
@@ -218,7 +219,9 @@ installListeners win canvas bindings = do
       cancelInteraction $ Just $ Pointer.pointerId e
   on page blur \_ -> cancelInteraction Nothing
   on page keydown \event -> for_ (Keyboard.fromEvent event) \e -> do
-    when (Keyboard.key e == "Escape") (cancelInteraction Nothing)
+    when (Keyboard.key e == "Escape") do
+      cancelInteraction Nothing
+      withActive _.view.art.cancel
     let
       shortcut = Keyboard.key e == "z" || Keyboard.key e == "Z"
       modified = Keyboard.ctrlKey e /= Keyboard.metaKey e
@@ -243,18 +246,25 @@ installListeners win canvas bindings = do
           "ArrowUp", false -> move (Towards Up)
           "ArrowDown", false -> move (Towards Down)
           "Home", false -> move Home
+          key, false
+            | node == Art && (key == " " || key == "Enter") -> do
+              Event.preventDefault event
+              unless (Keyboard.repeat e) handlers.exploreArt
           "ArrowLeft", true -> cycle Previous
           "ArrowRight", true -> cycle Next
           _, _ -> pure unit
-  on graph click \event -> withEventNode event \target node -> do
-    when (node == Care) (withActive _.care)
-    -- A touch pointer leaves before click, and dragged clicks are suppressed in capture
-    when (isPointerClickImpl event) do
-      tapped <-
-        Element.closest (QuerySelector "main:not(.hover-enabled) :is(.project, .link)") target
-      -- Let the focus scroll settle before starting the one-shot highlight
-      when (isJust tapped) $ void $ RAF.requestAnimationFrame \_ -> withIdleView \view ->
-        view.feedback.tap node
+  on graph click \event -> do
+    withActive _.view.art.cancel
+    withEventNode event \target node -> do
+      when (node == Art) (withActive _.exploreArt)
+      when (node == Care) (withActive _.care)
+      -- A touch pointer leaves before click, and dragged clicks are suppressed in capture
+      when (isPointerClickImpl event) do
+        tapped <-
+          Element.closest (QuerySelector "main:not(.hover-enabled) :is(.project, .link)") target
+        -- Let the focus scroll settle before starting the one-shot highlight
+        when (isJust tapped) $ void $ RAF.requestAnimationFrame \_ -> withIdleView \view ->
+          view.feedback.tap node
   on page (EventType "scroll") \_ -> withActive \handlers ->
     readBrowserSnapshot win >>= handlers.scrolled
   on graph dragstart Event.preventDefault
@@ -519,6 +529,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
               grabbed = case origin of
                 FromIdle -> Sim.grab connections node Nothing world
                 DuringSettling -> world
+            view.art.cancel
             view.hold node branch.availableParents
             advance grabbed
               { branch
@@ -532,6 +543,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
         Settling _ -> pure unit
         Idle -> hover world event position snapshot
     dispose = do
+      view.art.cancel
       cancelFrame
       { phase } <- Ref.read state
       case phase of
@@ -563,6 +575,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
     , scrolled
     , cycle
     , care
+    , exploreArt: whenFree unit \_ _ -> view.art.explore
     , travel
     , dispose
     }
