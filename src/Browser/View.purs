@@ -210,13 +210,16 @@ bindPage canvas = runMaybeT do
     unless (isJust native)
       $ Element.setAttribute "tabindex" (if editable || explorable then "0" else "-1") item
     when explorable $ Element.setAttribute "role" "button" control
-    when (node == Play) $ Element.setAttribute "aria-label" "Play, bounce between projects" control
+    when (node == Play) $ Element.setAttribute "aria-label" playLabel control
     Element.setAttribute "aria-keyshortcuts" shortcuts control
     for_ (parentOf connections node) \parent ->
       Element.setAttribute "aria-description" ("Connected to " <> (describe parent).label <> hint)
         control
     where
     control = fromMaybe item native
+    playLabel
+      | parentOf connections JustDraw == Just Art = "Play, replay Just Draw’s landing"
+      | otherwise = "Play, bounce between projects"
     explorable = node == Art || node == Play
     editable = not (Array.null (Connections.availableParents connections node))
     hint = if editable then ". Shift and left or right arrow to reconnect." else ""

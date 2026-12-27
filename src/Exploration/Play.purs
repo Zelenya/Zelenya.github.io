@@ -1,4 +1,4 @@
-module Exploration.Play (Step, Hop, steps, ballPath) where
+module Exploration.Play (Step, Route(..), steps, path) where
 
 import Prelude
 
@@ -10,11 +10,11 @@ import Data.Number (abs)
 import Data.Number.Format (toString)
 import Data.Time.Duration (Milliseconds(..))
 import Graph.Connections (Connections, parentOf)
-import Graph.Geometry (Position(..), axisGap)
+import Graph.Geometry (Distance(..), Position(..), axisGap, distanceBetween)
 import Graph.Layout (Canvas, Measured)
 import Graph.Model (Node(..))
 
-type Hop = { from :: Measured, to :: Measured }
+data Route = Bounce { from :: Measured, to :: Measured } | Flight Position Measured
 
 type Step = { from :: Node, to :: Node, departure :: Milliseconds, duration :: Milliseconds }
 
@@ -33,18 +33,26 @@ steps connections = case attached JobHuntSimulator, attached JustDraw of
   roundTrip project = Array.cons (hop Play project 0.0 475.0) (finish project)
   finish project = [ hop project Play 475.0 660.0, hop Play Care 660.0 855.0 ]
 
-ballPath :: Canvas -> Array Measured -> Hop -> String
-ballPath canvas bounds { from, to } = "M" <> point a <> "Q" <> point control <> " " <> point b
+path :: Canvas -> Array Measured -> Route -> String
+path canvas bounds route = "M" <> point a <> "Q" <> point control <> " " <> point b
   where
-  Position a = from.bounds.marker
-  Position b = to.bounds.marker
+  bounce node
+    | node == Care = 0.0
+    | node == Play = 16.0
+    | node == JobHuntSimulator = 18.0
+    | otherwise = 42.0
+
+  -- Keep short reversals close to the point where the pencil turned
+  flightLift (Pixels distance) = min 48.0 (distance * 0.4)
+  { start: Position a, end: Position b, size, lift } = case route of
+    Bounce { from, to } ->
+      { start: from.bounds.marker, end: to.bounds.marker, size: 6.5, lift: bounce to.node }
+    Flight start to ->
+      { start, end, size: to.bounds.radius, lift: flightLift (distanceBetween start end) }
+      where
+      end = to.bounds.marker
   point p = toString p.x <> " " <> toString p.y
   horizontal = abs (b.x - a.x) > abs (b.y - a.y)
-  lift
-    | to.node == Care = 0.0
-    | to.node == Play = 16.0
-    | to.node == JobHuntSimulator = 18.0
-    | otherwise = 42.0
 
   -- Sample the same quadratic we draw. Try short hops first, then bend around captions
   control = at (2.0 * best.bend) 0.5
@@ -66,13 +74,17 @@ ballPath canvas bounds { from, to } = "M" <> point a <> "Q" <> point control <> 
     sample cost i = cost + penalty (at bend (toNumber i / 16.0))
 
   penalty p
-    | p.x < 7.0 || p.y < 7.0 || p.x > canvas.width - 7.0 || p.y > canvas.height - 7.0 = 1000.0
+    | min p.x (canvas.width - p.x) < size || min p.y (canvas.height - p.y) < size = 1000.0
     | otherwise = foldl overlap 0.0 obstacles
       where
-      ball = { center: Position p, halfWidth: 6.5, halfHeight: 6.5 }
-      overlap total box = total + max 0.0 (-axisGap ball box)
+      marker = { center: Position p, halfWidth: size, halfHeight: size }
+      overlap total box = total + max 0.0 (-axisGap marker box)
 
   obstacles = bounds >>= boxes
-  boxes { node, bounds: { marker, label, radius } }
-    | node == from.node || node == to.node = [ label ]
-    | otherwise = [ label, { center: marker, halfWidth: radius, halfHeight: radius } ]
+  boxes { node, bounds: { marker, label, radius } } = case route of
+    Bounce { from, to }
+      | node == from.node || node == to.node -> [ label ]
+      | otherwise -> both
+    Flight _ _ -> if node == JustDraw then [] else both
+    where
+    both = [ label, { center: marker, halfWidth: radius, halfHeight: radius } ]

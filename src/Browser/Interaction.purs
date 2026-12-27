@@ -19,7 +19,8 @@ import Effect (Effect)
 import Effect.Ref as Ref
 import Effect.Uncurried (EffectFn2, mkEffectFn2, runEffectFn2)
 import Exploration.Playback as Playback
-import Graph.Connections (Direction(..), availableParents, cycleParent, original, reconnect)
+import Graph.Connections
+  (Direction(..), availableParents, cycleParent, original, parentOf, reconnect)
 import Graph.Geometry (Distance(..), Offset, Position(..), distance)
 import Graph.History as History
 import Graph.Layout (Viewport(..))
@@ -52,12 +53,14 @@ import Web.UIEvent.MouseEvent as Mouse
 
 type BrowserSnapshot = { now :: RAF.Timestamp, height :: Distance, scrollY :: Distance }
 
+type Update = { drawing :: View.Drawing, world :: Sim.World, departure :: Maybe Position }
+
 type ControllerConfig =
   { window :: Window.Window
   , suppressClick :: Ref.Ref Boolean
   , history :: Ref.Ref (History.History View.Drawing)
-  , redraw :: View.Drawing -> Sim.World -> Effect Unit
-  , previous :: Maybe Sim.World
+  , redraw :: Update -> Effect Unit
+  , previous :: Maybe Update
   , view :: View.View
   }
 
@@ -260,14 +263,13 @@ installListeners win canvas bindings = do
         previousGraph = maybe original _.view.drawing.connections prior
       measured <- View.createView bindings { viewport, reduced, seed, previousGraph } requested
       handlers <- for measured \view ->
-        createHandlers { window: win, suppressClick, history, redraw, previous, view }
+        createHandlers { window: win, suppressClick, history, redraw, previous: update, view }
       Ref.write handlers activeHandlers
       setClass canvas "interactive" (isJust handlers)
       for_ handlers _.view.revealFocus
       where
       viewport = if mobile then Mobile else Desktop
-      redraw drawing world = rebuild settings (Just { drawing, world })
-      previous = _.world <$> update
+      redraw = rebuild settings <<< Just
 
     onPointer target kind handle = on target kind \event -> for_ (Pointer.fromEvent event) \e ->
       withActive \handlers -> do
@@ -294,16 +296,18 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
   initialize { exploration, previousPointer, state, pendingFrame } = do
     case previous of
       Nothing -> reset
-      Just source
+      Just { world: source, departure }
         | environment.reduced -> reset
         | otherwise -> do
           now <- RAF.performanceNow
           let
-            world = Sim.retarget { previous: source, destination: home }
+            fixed = JustDraw <$ departure
+            world = Sim.retarget { previous: source, destination: home, fixed }
             settling = Sim.startSettling (Milliseconds now) world
           view.beginReturn
           render (Settling settling) world
           requestFrame
+    for_ (previous >>= _.departure) exploration.fly
     pure
       { view
       , down
@@ -462,19 +466,19 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
 
     describeMove { child, parent } =
       (describe child).label <> " connected to " <> (describe parent).label
-    change world next bounds message = do
+    change departure world next bounds message = do
       Ref.modify_ (History.record layout) history
       view.announce message
-      redraw (layout { connections = next, bounds = bounds }) world
-    connect world child parent = case reconnect connections { child, parent } of
-      Nothing -> pure Nothing
+      redraw { departure, world, drawing: layout { connections = next, bounds = bounds } }
+    connect departure world child parent = case reconnect connections { child, parent } of
+      Nothing -> pure false
       Just next -> do
         let
           bounds = moveBranch layout.canvas next child layout.bounds
-        change world next bounds (describeMove { child, parent })
-        pure (Just bounds)
+        change departure world next bounds (describeMove { child, parent })
+        pure true
     cycle child step = whenFree false \world _ ->
-      isJust <$> maybe (pure Nothing) (connect world child) (cycleParent connections child step)
+      maybe (pure false) (connect Nothing world child) (cycleParent connections child step)
     travel direction = whenFree false \world _ -> do
       stack <- Ref.read history
       case History.step direction layout stack of
@@ -484,13 +488,19 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
           view.announce case direction of
             History.Undo -> "Undid last change"
             History.Redo -> "Redid last change"
-          redraw next.value world
+          departure <- pencilMove next.value.connections
+          redraw { departure, world, drawing: next.value }
           pure true
+    pencilMove next = case parentOf connections JustDraw, parentOf next JustDraw of
+      Just Art, Just Play -> exploration.departure
+      Just Play, Just Art -> exploration.departure
+      _, _ -> pure Nothing
     activate node = whenFree unit \world _ -> exploration.inviting >>= choose world
       where
       choose world inviting
-        | inviting && (node == Art || node == Care) =
-          connect world JustDraw Art >>= flip for_ exploration.revealMove
+        | inviting && (node == Art || node == Care) = do
+          departure <- exploration.departure
+          void $ connect departure world JustDraw Art
         | node == Art = exploration.art
         | node == Play = exploration.play
         | node == Care = care world
@@ -498,15 +508,16 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
     care world =
       if view.rearranged
       then do
-        change world original originalBounds "Back to original connections"
+        departure <- pencilMove original
+        change departure world original originalBounds "Back to original connections"
         view.celebrateRestore
       else do
         seed <- randomSeed
         let
           result = shuffle seed layout.canvas layout.bounds
           moves = intercalate ". " (map describeMove result.moves)
-        unless (Array.null result.moves)
-          $ change world result.connections result.layout ("Connections shuffled. " <> moves <> ".")
+        unless (Array.null result.moves) $ change Nothing world result.connections result.layout
+          ("Connections shuffled. " <> moves <> ".")
 
     finish reason id now = do
       { phase, world } <- Ref.read state
@@ -526,7 +537,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
               { pose: result.pose, target: result.target }
           joined <- case reason, target of
             Released, Just choice ->
-              isJust <$> connect (Sim.release target pose) branch.node choice.node
+              connect Nothing (Sim.release target pose) branch.node choice.node
             Released, Nothing -> pure false
             Cancelled, _ -> pure false
           unless joined do

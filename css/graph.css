@@ -178,10 +178,6 @@ li::before {
   forced-color-adjust: none;
 }
 
-.care .drawing {
-  filter: drop-shadow(.5px 0 currentColor) drop-shadow(0 .5px currentColor) drop-shadow(-.4px -.4px currentColor);
-}
-
 .project .label {
   font-size: .96em;
   font-weight: 565;
@@ -326,7 +322,7 @@ li[tabindex], a, .care button { scroll-margin-block: 68px; }
   width: calc(var(--diameter) + 16px);
 }
 
-main:where(:not(.exploring-art, .exploring-play)):has(li.traced) line:not(.traced) { opacity: .36; }
+main:where(:not(.exploring-art, .exploring-play, .pencil)):has(li.traced) line:not(.traced) { opacity: .36; }
 line.traced {
   stroke: var(--cream);
   stroke-width: 2.4;
@@ -472,18 +468,9 @@ main:not(.moving) .label { z-index: 1; }
 
 .care button:enabled { cursor: pointer; }
 
-/* Keep the heart's hit area and leave ::before free for the ripple */
-.rearranged:not(.play-ready) .care .mark {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pink) 50%, transparent);
-}
-.rearranged:not(.play-ready) .care .drawing { visibility: hidden; }
-.rearranged:not(.play-ready) .care .mark::after {
-  content: "";
-  position: absolute;
-  inset: 5px;
-  background: currentColor;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M8 8v5h5 M8.4 12.6a8 8 0 1 1 .9 9' fill='none' stroke='black' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;
-  forced-color-adjust: none;
+.rearranged:not(.play-ready) #care .drawing::before {
+  --play: none;
+  background: url("img/pics/back.png") center / contain no-repeat;
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -502,17 +489,31 @@ main:not(.moving) .label { z-index: 1; }
 
 .interactive:not(.play-ready, .art-connected) #play .label,
 .play-ready #art .label,
-.art-connected:not(.art-explored) #art .label {
+.art-connected:not(.art-explored) #art .label,
+.pencil.art-connected #art .label {
   &::before { bottom: -8px; }
-  &::after {
-    content: "";
-    position: absolute;
-    inset: auto 0 -7px;
-    height: 8px;
-    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 56 8' preserveAspectRatio='none'%3E%3Cpath d='M1 6 Q14 -4 26 6 Q35 -1 43 6 Q50 1 55 6' fill='none' stroke='%23ff89b5' stroke-width='2.1' stroke-linecap='round'/%3E%3C/svg%3E") center/100% 100% no-repeat;
-  }
 }
-.art-connected #art .label::after { opacity: .62; }
+.interactive:not(.play-ready, .art-connected) #play .label::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -7px;
+  height: 8px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 56 8' preserveAspectRatio='none'%3E%3Cpath d='M1 6 Q14 -4 26 6 Q35 -1 43 6 Q50 1 55 6' fill='none' stroke='%23ff89b5' stroke-width='2.1' stroke-linecap='round'/%3E%3C/svg%3E") center/100% 100% no-repeat;
+}
+
+#art .signature {
+  left: 0;
+  bottom: -7px;
+  height: 8px;
+  overflow: visible;
+  fill: none;
+  stroke: var(--pink);
+  stroke-width: 2;
+  stroke-linecap: round;
+  opacity: 0;
+}
+.art-connected:not(.art-explored) #art .signature { opacity: .62; pointer-events: auto; }
+.play-ready #art .signature { opacity: 1; pointer-events: auto; }
 
 /* Keep Care's measured label size while the invitation is visible */
 .play-ready .care .label > span { visibility: hidden; }
@@ -532,7 +533,7 @@ main:not(.moving) .label { z-index: 1; }
 }
 
 .exploring-art #art.traced .mark, .exploring-play #play.traced .mark { box-shadow: none; }
-:is(.exploring-art, .exploring-play) {
+:is(.exploring-art, .exploring-play, .pencil) {
   li:not(.explored-node, :focus-visible, :has(:focus-visible), :hover) { opacity: .54; }
   .explored-node { z-index: 5; }
   line:not(.explored-edge) { opacity: .25; }
@@ -567,7 +568,7 @@ main:not(.moving) .label { z-index: 1; }
     animation: hop linear;
   }
   .play-ball:last-child { stroke: var(--cream); stroke-width: 9; }
-  .art-ink {
+  :is(.art-ink, .pencil-ink, .curl, .trail) {
     fill: none;
     stroke: var(--cream);
     stroke-width: 2.4;
@@ -575,6 +576,62 @@ main:not(.moving) .label { z-index: 1; }
     stroke-dasharray: 1;
     animation: draw-line 520ms linear both;
   }
+
+  /* The pencil and its fading trail follow the same curve */
+  .pencil:has(.trail) #draw {
+    offset-path: var(--flight);
+    offset-rotate: 0deg;
+    animation: fly var(--flight-time) ease-in-out both;
+  }
+  .pencil .receiving .mark { outline: none; }
+  .pencil #draw .mark { opacity: 1; }
+  .pencil #draw .label, main.pencil line.explored-edge[data-child="draw"] {
+    animation: in-flight var(--flight-time);
+  }
+  .trail {
+    stroke-dasharray: .19 1.1;
+    animation: trail var(--flight-time) ease-in-out both;
+  }
+  .pencil #draw .mark, .pencil:not(.art-connected) #play .mark {
+    animation: marker-bounce 340ms var(--flight-time) ease-in-out;
+  }
+  .pencil:not(:has(.trail)) #play .mark { animation: marker-bounce 340ms ease-in-out; }
+  .pencil-ink { animation-delay: var(--flight-time); }
+  .pencil.art-connected {
+    --landing: calc(var(--flight-time) + 315ms);
+    #art .mark { animation: marker-bounce 340ms var(--landing) ease-in-out; }
+    #art .label { color: var(--pink); }
+    #art .signature { opacity: 1; pointer-events: auto; }
+    #art .signature path {
+      stroke-dasharray: 1;
+      animation: sign 330ms calc(var(--landing) + 80ms) linear both;
+    }
+    .curl { animation: curl 315ms var(--landing) linear both; }
+  }
+  .art-connected:not(.pencil) #art .signature { transition: opacity 260ms ease-out; }
+}
+
+@keyframes fly {
+  from, to { left: 0; top: 0; translate: none; }
+  from { offset-distance: 0%; }
+  to { offset-distance: 100%; }
+}
+@keyframes in-flight { from, to { visibility: hidden; } }
+@keyframes trail {
+  from { stroke-dashoffset: .19; opacity: 0; }
+  50% { opacity: .85; }
+  to { stroke-dashoffset: -.81; opacity: 0; }
+}
+@keyframes curl {
+  from { stroke-dashoffset: 1; }
+  26% { stroke-dashoffset: 0; }
+  55% { opacity: 1; }
+  to { opacity: 0; }
+}
+@keyframes sign {
+  from { stroke-dashoffset: var(--sign-start); stroke: var(--cream); }
+  75% { stroke-dashoffset: 0; stroke: var(--cream); }
+  to { stroke-dashoffset: 0; stroke: var(--pink); }
 }
 
 @keyframes hop {

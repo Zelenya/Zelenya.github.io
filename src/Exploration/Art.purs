@@ -1,4 +1,4 @@
-module Exploration.Art (Step, Stroke, steps, wavePath) where
+module Exploration.Art (Step, Stroke, steps, wavePath, signature) where
 
 import Prelude
 
@@ -13,6 +13,7 @@ import Graph.Connections (Connections, edges, parentOf)
 import Graph.Geometry (Distance(..), Offset(..), Position(..), distanceBetween, offsetFrom)
 import Graph.Layout (Measured)
 import Graph.Model (Node(..))
+import Physics.Spacing (labelPadding)
 
 type Stroke = { from :: Measured, to :: Measured }
 
@@ -51,3 +52,17 @@ wavePath { from, to } = "M" <> intercalate "L" (map point (Array.range 0 36))
     wave = height * sin (pi * t) * sin (4.0 * pi * t)
     x = start.x + delta.x * along - delta.y * wave
     y = start.y + delta.y * along + delta.x * wave
+
+-- Join the Art marker to the nearer end of the handwritten underline
+signature :: Measured -> { curl :: String, start :: String }
+signature { bounds: { marker: Position dot, label } } =
+  { curl: "M" <> point dot.x dot.y <> "Q" <> point dot.x y <> " " <> point x y
+  , start: if fromRight then "-1" else "1"
+  }
+  where
+  Position center = label.center
+  fromRight = dot.x > center.x
+  width = label.halfWidth - labelPadding
+  x = if fromRight then center.x + width else center.x - width
+  y = center.y + label.halfHeight - labelPadding + if fromRight then 2.0 else 4.0
+  point a b = toString a <> " " <> toString b

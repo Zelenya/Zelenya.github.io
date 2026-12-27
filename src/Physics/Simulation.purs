@@ -158,18 +158,19 @@ grab connections held settling (World world) = do
         , maxDragDistance = Pixels 0.0
         }
 
--- Settle from what was on screen when the connection changed
-retarget :: { previous :: World, destination :: World } -> World
-retarget { previous, destination: World destination } = do
-  let
-    move previousBody destinationBody = do
-      let
-        offset = offsetFrom destinationBody.home.marker (marker previousBody)
-        next =
-          fit destination.environment (destinationBody { relation = previousBody.relation }) offset
-      next { labelShift = Labels.retargetLabelShift { previous: previousBody, destination: next } }
-    bodies = Array.zipWith move (visible previous) destination.bodies
+-- A marker with its own animation already owns the trip to its destination
+retarget :: { previous :: World, destination :: World, fixed :: Maybe Node } -> World
+retarget { previous, destination: World destination, fixed } =
   World $ destination { bodies = bodies }
+  where
+  bodies = Array.zipWith move (visible previous) destination.bodies
+  move source target
+    | fixed == Just target.node = target
+    | otherwise =
+      next { labelShift = Labels.retargetLabelShift { previous: source, destination: next } }
+      where
+      offset = offsetFrom target.home.marker (marker source)
+      next = fit destination.environment (target { relation = source.relation }) offset
 
 marker :: NodeState -> Position
 marker body = translate body.home.marker body.nodeOffset

@@ -15,7 +15,7 @@ const styles = await build({
   write: false,
   supported: { nesting: false },
   loader: { '.woff2': 'dataurl' },
-  external: ['fonts/outfit.woff2'],
+  external: ['fonts/outfit.woff2', 'img/pics/back.png'],
   minify
 })
 
@@ -36,6 +36,7 @@ const { window } = parseHTML(`<!doctype html>
   <meta name="twitter:title" content="${title}">
   <meta name="twitter:description" content="${description}">
   <link rel="icon" href="img/refresh.png">
+  <link rel="preload" as="image" href="img/pics/back.png">
   <script>
     const root = document.documentElement.classList
     root.add('starting', 'introducing')
