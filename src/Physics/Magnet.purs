@@ -5,9 +5,11 @@ import Prelude
 import Data.Array as Array
 import Data.Foldable (minimumBy)
 import Data.Maybe (Maybe(..))
-import Graph.Geometry (Distance(..), Position, distance, offsetFrom, rectangleGap, scale, translate)
+import Graph.Geometry (Distance(..), Position(..), distanceBetween, rectangleGap)
 import Graph.Layout (Viewport(..))
-import Graph.Model (Node(..))
+import Graph.Model (findNode, Node(..))
+import Hylograph.Transition.Interpolate (lerpPoint)
+import Hylograph.Transition.Tick (easeInQuad)
 import Physics.Spacing (Located)
 
 type Drag =
@@ -23,14 +25,14 @@ type Drag =
 distanceTo :: Located -> Position -> Distance
 distanceTo item point = do
   let
-    Pixels toCenter = distance (offsetFrom item.marker point)
+    Pixels toCenter = distanceBetween item.marker point
     toMarker = toCenter - item.radius
     toLabel = rectangleGap item.label { center: point, halfWidth: 0.0, halfHeight: 0.0 }
   Pixels $ max 0.0 (min toMarker toLabel)
 
 selectTarget :: Drag -> Array Located -> Maybe { held :: Located, target :: Located }
 selectTarget drag items = do
-  held <- Array.find (\item -> item.node == drag.held) items
+  held <- findNode items drag.held
   let
     mobile = drag.viewport == Mobile
     connectionRange = if mobile then Pixels 52.0 else Pixels 70.0
@@ -65,17 +67,10 @@ selectTarget drag items = do
   best <- minimumBy (comparing _.score) (Array.mapMaybe candidate items)
   pure { held, target: best.item }
 
-attractionRadius :: Distance
-attractionRadius = Pixels 82.0
-
 -- A small pull near the perimeter, fading back to zero under the pointer
 attract :: { target :: Position, marker :: Position } -> Position
-attract { target, marker } = do
+attract { target: target@(Position goal), marker: marker@(Position start) } = do
   let
-    Pixels radius = attractionRadius
-    maximumGain = 0.45
-    vector = offsetFrom marker target
-    Pixels separation = distance vector
-    t = clamp 0.0 1.0 (separation / radius)
-    gain = maximumGain * (1.0 - t) * (1.0 - t)
-  translate marker (scale gain vector)
+    Pixels gap = distanceBetween marker target
+    gain = 0.45 * easeInQuad (1.0 - min 1.0 (gap / 82.0))
+  Position (lerpPoint start goal gain)

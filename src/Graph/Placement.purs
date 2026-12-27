@@ -6,6 +6,7 @@ module Graph.Placement
   , moveBranch
   , shuffle
   , betterLayout
+  , branchSpacing
   )
   where
 
@@ -16,61 +17,28 @@ import Data.Array as Array
 import Data.Foldable (and, any, foldl, sum)
 import Data.Int (toNumber)
 import Data.Maybe (Maybe(..), fromMaybe)
-import Data.Number (abs, atan2, pi, sqrt)
+import Data.Number (abs, pi, sqrt)
 import Graph.Connections
   (Connections, belongsToBranch, parentOf, original, reconnect, shuffleOptions)
 import Graph.Geometry
-  ( Distance(..)
-  , NodeBounds
-  , Offset(..)
-  , Position(..)
-  , Radians(..)
-  , Rectangle
-  , Segment
-  , axisGap
-  , crosses
-  , distance
-  , intersects
-  , narrowAngle
-  , nodeBounds
-  , offsetFrom
-  , scale
-  , translate
-  , unitVector
-  )
-import Graph.Layout
-  (Canvas, LayoutRegion, Measured, Viewport(..), Branches, branches, inContactGroup, regionFor)
-import Graph.Model (Connection, Kind(..), Node(..), describe)
+  (Distance(..), NodeBounds, Offset(..), Position(..), Radians(..), Rectangle, Segment)
+import Graph.Geometry as Geometry
+import Graph.Layout (Canvas, Measured, Viewport(..), Branches, branches, inContactGroup, regionFor)
+import Graph.Model (findNode, Connection, Node(..), describe)
+import Hylograph.Forces.Contain as Contain
 import Random.LCG (Seed)
 
 markerBox :: Node -> NodeBounds -> Rectangle
 markerBox node b = do
   let
-    -- Two markers plus the minimum gap must clear the 22px link hit area
     radius = if node == Care then b.radius + 14.0 else max 10.0 (b.radius + 3.0)
   { center: b.marker, halfWidth: radius, halfHeight: radius }
-
-fitsRegion :: LayoutRegion -> Rectangle -> Boolean
-fitsRegion region { center: Position p, halfWidth, halfHeight } = do
-  let
-    margin = if region.viewport == Mobile then 9.0 else min 28.0 (region.width * 0.016)
-    horizontal = min p.x (region.width - p.x)
-    vertical = min (p.y - region.top) (region.bottom - p.y)
-  horizontal >= halfWidth + margin && vertical >= halfHeight + margin
 
 data LayoutMode = Fresh | Rebalance
   derive (Eq)
 
--- Start at the existing bearing so branches avoid a shared grid
-candidateDirections :: Int -> Offset -> Array Offset
-candidateDirections directionCount (Offset { x, y }) = do
-  let
-    initial = atan2 y x
-    ray i = unitVector $ Radians $ initial + toNumber i * 2.0 * pi / toNumber directionCount
-  map ray (Array.range 0 (directionCount - 1))
-
 -- Constructor order sets severity, then the issue count breaks ties
-data LayoutIssue = Clear | Crossing | Ambiguous | Obscured | NoRoom
+data LayoutIssue = Clear | Crowded | Crossing Int | Ambiguous | Obscured | NoRoom
   derive (Eq, Ord)
 
 type PlacementState =
@@ -86,197 +54,158 @@ type LayoutResult = { worst :: LayoutIssue, issues :: Int, layout :: Array Measu
 betterLayout :: LayoutResult -> LayoutResult -> LayoutResult
 betterLayout a b = if (compare a.worst b.worst <> compare a.issues b.issues) == GT then b else a
 
-data Search = Standard LayoutMode | Local | Detailed
+data Effort = Quick | Thorough
   derive (Eq)
 
-localSearch :: Search -> Boolean
-localSearch = case _ of
-  Standard _ -> false
-  Local -> true
-  Detailed -> true
+data Search = Standard LayoutMode | Branch Node Effort
+  derive (Eq)
 
-type PlacementRules =
-  { fromCare :: Boolean
-  , search :: Search
-  , region :: LayoutRegion
-  , spacing :: Number
-  , clearance :: Number
-  }
-
-type Candidate = { marker :: Position, label :: Rectangle, issue :: LayoutIssue, cost :: Number }
-
-labelOffsets :: Search -> Node -> NodeBounds -> { above :: Offset, all :: Array Offset }
-labelOffsets search node bounds = do
-  let
-    labelGap = if search == Detailed then 7.0 else 10.0
-    diagonalLabelShift = if node == Care then 1.0 else 0.65
-    gap = bounds.radius + labelGap
-    right = Offset { x: gap + bounds.label.halfWidth, y: 0.0 }
-    above = Offset { x: 0.0, y: -(gap + bounds.label.halfHeight) }
-    sides = [ above, scale (-1.0) above, scale (-1.0) right, right ]
-    diagonals shift = [ -1.0, 1.0 ] >>= \x -> [ -1.0, 1.0 ] <#> \y ->
-      Offset { x: x * shift * bounds.label.halfWidth, y: y * (gap + bounds.label.halfHeight) }
-    extra = if search == Detailed then diagonals 1.0 <> diagonals 0.33 else []
-  { above, all: sides <> diagonals diagonalLabelShift <> extra }
-
-connectionLengthPenalty :: PlacementRules -> Array Position -> Number -> Number
-connectionLengthPenalty { fromCare, spacing, region, search } children radius = do
-  let
-    shortest = spacing * if fromCare then 0.75 else 0.52
-    longest
-      | localSearch search = spacing * 0.95
-      | Array.null children && region.viewport == Desktop = spacing
-      | otherwise = spacing * 1.28
-  3.0 * abs (radius - clamp shortest longest radius)
-
+-- Start near the settled position, then try an expanding disk around it.
 placeNode ::
-  PlacementRules -> PlacementState -> Array Position -> Maybe Position -> Measured -> Candidate
-placeNode rules placement children parent { node, bounds } = do
+  { viewport :: Viewport
+  , region :: Contain.Region
+  , margin :: Number
+  , spacing :: Number
+  , search :: Search
+  } ->
+  PlacementState ->
+  Maybe NodeBounds ->
+  Array Position ->
+  Measured ->
+  { marker :: Position, label :: Rectangle, issue :: LayoutIssue }
+placeNode { viewport, region, margin, spacing, search }
+  { boxes, lines, placed }
+  parentBounds
+  children
+  { node, bounds } = do
   let
-    { region, spacing, clearance, search } = rules
-    local = localSearch search
-    rebalancing = search /= Standard Fresh
-    { boxes, lines } = placement
-    offsets = labelOffsets search node bounds
-    marker = markerBox node bounds
-    -- Keep the full hit area for taps while letting lines pass near the visible marker
-    lineObstacle { marker: center, radius } =
-      { center, halfWidth: radius + 3.0, halfHeight: radius + 3.0 }
-    obstacles
-      | not local = Array.filter (\box -> Just box.center /= parent) boxes
-      | otherwise = map (_.bounds >>> _.label) placement.placed
-    visibleMarker = lineObstacle bounds
-    fixedMarkers
-      | not local = []
-      | otherwise = Array.filter (\box -> Just box.center /= parent)
-        (map (lineObstacle <<< _.bounds) placement.placed)
-    hub = _.bounds.marker <$> Array.find (\item -> item.node == Care) placement.placed
-    wasPrimary = local && not rules.fromCare && ((describe node).mainParent == Just Care)
-    preferred = clearance * 2.5
-    clearanceAround box = foldl (\d other -> min d (axisGap box other)) preferred boxes
-    -- Reuse the label's padding when rebalancing
-    hits = intersects (if rebalancing then 1.0 else 2.0)
+    fresh = search == Standard Fresh
+    resizing = search == Standard Rebalance
+    thoroughLimit = 3400
+    { local, clearance, limit } = case search of
+      Standard Rebalance -> { local: false, clearance: 2.0, limit: 420 }
+      Standard Fresh -> { local: false, clearance: 3.0, limit: 420 }
+      Branch _ Quick -> { local: true, clearance: 3.0, limit: 420 }
+      Branch _ Thorough -> { local: true, clearance: 2.0, limit: thoroughLimit }
+    parent = _.marker <$> parentBounds
+    origin = fromMaybe bounds.marker parent
+    limitReach = Pixels (spacing * if local then 0.53 else if viewport == Mobile then 2.0 else 1.42)
+    preferred
+      | resizing = bounds.marker
+      | otherwise = Geometry.translate origin
+        $ Geometry.limit limitReach (Geometry.offsetFrom origin bounds.marker)
+    dot = markerBox node bounds
+    -- Match the square link targets in graph.css
+    targetRadius = 22.0
+    markerInset = max margin (targetRadius - dot.halfWidth)
+    visible center radius = { center, halfWidth: radius, halfHeight: radius }
+    -- Preserve the tighter label gap after reconnecting, even if fonts resize.
+    gap = bounds.radius + case search of
+      Standard Fresh -> 10.0
+      Standard Rebalance ->
+        clamp 7.0 10.0 (Geometry.axisGap (visible bounds.marker bounds.radius) bounds.label)
+      Branch _ _ -> 7.0
+    above = Offset { x: 0.0, y: -(gap + bounds.label.halfHeight) }
+    side = Offset { x: gap + bounds.label.halfWidth, y: 0.0 }
+    diagonals = [ -1.0, 1.0 ] >>= \x -> [ -1.0, 1.0 ] <#> \y ->
+      Offset { x: x * 0.75 * bounds.label.halfWidth, y: y * (gap + bounds.label.halfHeight) }
+    axes = if viewport == Desktop then [ side, above ] else [ above, side ]
+    offsets = (axes >>= \axis -> [ axis, Geometry.scale (-1.0) axis ]) <> diagonals
+    labelAt point offset = bounds.label { center = Geometry.translate point offset }
+    coversChild offset = Array.any
+      (\end -> Geometry.intersects 2.0 { start: bounds.marker, end } (labelAt bounds.marker offset))
+      children
+    labels
+      | fresh = if Array.null children then offsets else Array.sortWith coversChild offsets
+      | otherwise = Array.sortWith
+        (Geometry.distanceBetween bounds.label.center <<< _.center <<< labelAt bounds.marker)
+        offsets
+    fits inset box@{ center: Position p, halfWidth, halfHeight } = do
+      let
+        clipped = Contain.project region inset halfWidth halfHeight p.x p.y
+        inside = clipped.x == p.x && clipped.y == p.y
+      inside && not (Array.any (\other -> Geometry.axisGap box other < clearance) boxes)
+    hits = Geometry.intersects (if fresh then 1.5 else 0.5)
     blocked box = Array.any (flip hits box) lines
-    better best issue cost = issue < best.issue || issue == best.issue && cost < best.cost
-    labelCost baseline offset room
-      | rebalancing = do
-        let
-          center = translate bounds.marker offset
-          Pixels movement = distance (offsetFrom bounds.label.center center)
-        baseline + min spacing movement
-      | otherwise = baseline + preferred - room
-    tryLabel point edge markerIssue baseline best offset
-      | not (better best markerIssue baseline) = best
-      | otherwise = do
-        let
-          label = bounds.label { center = translate point offset }
-          room = clearanceAround label
-          hidesChild end = hits { start: point, end } label
-        if room < clearance || not (fitsRegion region label) || any (flip hits label) edge
-        then best
-        else do
-          let
-            labelGap = if region.viewport == Desktop then 10.0 else 5.0
-            tight = local && Array.any (\box -> axisGap label box < labelGap) obstacles
-            covers = blocked label
-            issue = if covers then Obscured else markerIssue
-            cost
-              | search == Detailed && covers = baseline + spacing * 12.0
-              | Array.any hidesChild children = baseline + spacing
-              | otherwise = labelCost baseline offset room + if tight then spacing else 0.0
-          if better best issue cost then { marker: point, label, issue, cost } else best
-    neighbour { start, end }
-      | Just start == parent = Just end
-      | Just end == parent = Just start
+    visibleObstacle { bounds: b } =
+      if Just b.marker == parent then Nothing else Just (visible b.marker b.radius)
+    fixed = Array.mapMaybe visibleObstacle placed
+    centerMarker = _.bounds.marker <$> findNode placed Care
+    -- Prefer outward growth on first layout. Reattached branches stay near their new parent.
+    ambiguous marker center
+      | (describe node).mainParent == Just Care && Just center /= parent =
+        Geometry.distanceBetween center marker < Geometry.distanceBetween origin marker
+      | fresh = Geometry.distanceBetween center marker < Geometry.distanceBetween center origin
+      | otherwise = false
+    neighbour line
+      | Just line.start == parent = Just (Geometry.offsetFrom origin line.end)
+      -- During a move also avoid folding back onto the new parent’s incoming link.
+      | local && Just line.end == parent = Just (Geometry.offsetFrom origin line.start)
       | otherwise = Nothing
-    neighbours = Array.mapMaybe neighbour lines
-    roomForChildren = spacing * toNumber (min 3 (Array.length children)) / 4.0
-    tryPoint penalty best point = do
+    neighbours = if resizing then [] else Array.mapMaybe neighbour lines
+    -- Prefer a 15 degree gap between siblings (tan 15° ≈ 0.27).
+    crowded marker = do
       let
-        Pixels drift = distance (offsetFrom bounds.marker point)
-        base = drift + penalty
-        dot = marker { center = point }
-      if better best Clear base && fitsRegion region dot then scorePoint base best dot else best
-    scorePoint base best dot@{ center: point@(Position p) } = do
+        Offset u = Geometry.offsetFrom origin marker
+        close (Offset v) = abs (u.x * v.y - u.y * v.x) < 0.27 * (u.x * v.x + u.y * v.y)
+      Array.any close neighbours
+    -- Prefer clear lines, allowing each to pass behind its own parent label
+    obstacles = Array.filter
+      (\box -> Just box.center /= parent && Just box.center /= (_.label.center <$> parentBounds))
+      boxes
+    tooShort point =
+      fresh && any (\from -> Geometry.distanceBetween from point < Pixels (spacing * 0.53)) parent
+    target marker = visible marker targetRadius
+    targets = map (target <<< _.bounds.marker) placed
+    check best marker = do
       let
-        room = clearanceAround dot
-        edge = parent <#> \startPoint -> { start: startPoint, end: point }
-        hitsNode line = Array.any (hits line) obstacles
-        crossesLine line = Array.any (crosses line) lines
-        hitsMarker line = Array.any (intersects 0.0 line) fixedMarkers
-        coversLine
-          | not local = blocked dot
-          | otherwise = Array.any (flip (intersects 0.0) (visibleMarker { center = point })) lines
-      if room < clearance || local && (coversLine || any hitsMarker edge)
+        box = dot { center = marker }
+        tap = target marker
+      if tooShort marker
+        || not (fits markerInset box)
+        || Array.any (\other -> Geometry.axisGap tap other < 0.0) targets
       then best
       else do
         let
-          Pixels length = distance (offsetFrom origin point)
-          -- Former primary branches should read as children of the new parent
-          nearerCare =
-            wasPrimary && any (\center -> distance (offsetFrom center point) < Pixels length) hub
-          proximity
-            | not local = 0.0
-            | otherwise = do
-              let
-                nearest d box = min d (distance (offsetFrom box.center point))
-                Pixels other = foldl nearest (Pixels length) fixedMarkers
-              2.5 * min spacing (length - other) + length * 0.7
+          edge = parent <#> \start -> { start, end: marker }
+          covered line = Array.any (hits line) obstacles
           issue
-            | coversLine || any hitsNode edge = Obscured
-            | nearerCare = Ambiguous
-            | any crossesLine edge = Crossing
+            | blocked box || any covered edge = Obscured
+            | any (ambiguous marker) centerMarker = Ambiguous
+            | Just link <- edge = case Array.length (Array.filter (Geometry.crosses link) lines) of
+              0 -> if crowded marker then Crowded else Clear
+              count -> Crossing count
             | otherwise = Clear
-          wall = min (min p.x (region.width - p.x)) (min (p.y - region.top) (region.bottom - p.y))
-          crowded = Array.any (narrowAngle origin point) neighbours
-          wallPenalty = 2.0 * max 0.0 (roomForChildren - wall)
-          crowdingPenalty = if crowded then spacing * 0.5 else 0.0
-          -- In tight spaces prefer clipping the edge of a label over crossing its text
-          obstruction box
-            | any (flip (intersects (-5.0)) box) edge = 4.0
-            | any (flip hits box) edge = 1.0
-            | otherwise = 0.0
-          overlap
-            | search == Detailed && issue == Obscured =
-              spacing * foldl (\n box -> n + obstruction box) 0.0 obstacles
-            | otherwise = 0.0
-          cost = base + proximity + overlap + preferred - room + wallPenalty + crowdingPenalty
-        if not (better best issue cost)
+          valid label = fits margin label && not (blocked label || any (flip hits label) edge)
+          -- If space runs out, allow lines behind labels but never through markers
+          hitsMarker line = Array.any (Geometry.intersects 3.0 line) fixed
+          coversMarker problem
+            | problem == Obscured = any hitsMarker edge
+              || Array.any (flip (Geometry.intersects 3.0) (visible marker bounds.radius)) lines
+            | otherwise = false
+        if issue >= best.issue || coversMarker issue
         then best
-        else foldl (tryLabel point edge issue cost) best offsets.all
-    origin = fromMaybe bounds.marker parent
-    bearing = offsetFrom origin bounds.marker
-    Pixels separation = distance bearing
-    lengthPenalty = case parent of
-      Nothing -> const 0.0
-      Just _ -> connectionLengthPenalty rules children
-    fallback =
-      { marker: bounds.marker
-      , label: bounds.label { center = translate bounds.marker offsets.above }
-      , issue: NoRoom
-      , cost: 0.0
-      }
-    home = tryPoint (lengthPenalty separation) fallback bounds.marker
-    maxRebalanceLength = spacing * if not local then 1.65 else 0.75
-    keepNearby = rebalancing && separation <= maxRebalanceLength
-    fits = home.issue == Clear && (home.cost == 0.0 || keepNearby)
-  if node == Care || fits
-  then home
-  else do
-    let
-      rays = candidateDirections (4 * radialDivisions) bearing
-      radialDivisions = if search == Detailed then 12 else 6
-      maximumReach = 3 * radialDivisions
-      radii =
-        map (\i -> spacing * toNumber i / toNumber radialDivisions) (Array.range 2 maximumReach)
-      tryRadius best radius = do
-        let
-          cost = lengthPenalty radius
-        if best.issue == Clear && best.cost <= abs (separation - radius) + cost
-        then best
-        else foldl (\winner ray -> tryPoint cost winner (translate origin (scale radius ray))) best
-          rays
-    foldl tryRadius home $ Array.sortWith (abs <<< (_ - separation)) radii
+        else case Array.find (valid <<< labelAt marker) labels of
+          Nothing -> best
+          Just offset -> { marker, label: labelAt marker offset, issue }
+    fallback = { marker: bounds.marker, label: labelAt bounds.marker above, issue: NoRoom }
+    -- A golden-angle spiral samples the disk evenly without sorting a grid.
+    -- Crowded is only a preference within this search, never a reason to rerun the layout.
+    spiral index best
+      | best.issue == Clear = best
+      -- Keep the scaled layout, even if an existing connection crosses another.
+      | resizing && index == 1 && best.issue < Ambiguous = best
+      -- Bound the extra work for better angles, even in a thorough search.
+      | best.issue == Crowded && index > 24 = best { issue = Clear }
+      -- If the usual disk is full, keep looking before falling back to an unplaced seed.
+      | index > limit && (best.issue /= NoRoom || index > thoroughLimit) = best
+      | otherwise = spiral (index + 1) (check best point)
+        where
+        n = toNumber index
+        radius = spacing * 3.0 * sqrt (n / toNumber limit)
+        ray = Geometry.unitVector (Radians (pi * (3.0 - sqrt 5.0) * n))
+        point = Geometry.translate preferred (Geometry.scale radius ray)
+  if node == Care then check fallback bounds.marker else spiral 0 fallback
 
 type Shuffle = { connections :: Connections, layout :: Array Measured, moves :: Array Connection }
 
@@ -291,7 +220,7 @@ shuffle seed canvas measured = foldl tryMove initial options.candidates
   spacing = branchSpacing canvas measured
   size = (branches original).size
   initial = { connections: original, layout: measured, moves: [] }
-  nearby a b = distance (offsetFrom a.bounds.marker b.bounds.marker) <= Pixels (spacing * 1.6)
+  nearby a b = Geometry.distanceBetween a.bounds.marker b.bounds.marker <= Pixels (spacing * 1.6)
 
   overlaps connections child { child: other } = (parentOf original other == parentOf original child)
     || belongsToBranch connections child other
@@ -304,7 +233,7 @@ shuffle seed canvas measured = foldl tryMove initial options.candidates
     guard (size child + sum (map (size <<< _.child) moves) <= 4)
     next <- reconnect connections edge
     let
-      result = place (Automatic child) canvas (branches next) (Pixels spacing) layout
+      result = place (Branch child Quick) canvas (branches next) (Pixels spacing) layout
     guard (result.worst == Clear)
     guard (and (Array.zipWith nearby layout result.layout))
     pure { connections: next, layout: result.layout, moves: Array.snoc moves edge }
@@ -313,110 +242,62 @@ moveBranch :: Canvas -> Connections -> Node -> Array Measured -> Array Measured
 moveBranch canvas connections child measured = do
   let
     spacing = Pixels (branchSpacing canvas measured)
-    result = place (Manual child) canvas (branches connections) spacing measured
+    graph = branches connections
+    attempt effort = place (Branch child effort) canvas graph spacing measured
+    quick = attempt Quick
+    result = if quick.worst == Clear then quick else betterLayout quick (attempt Thorough)
   if result.worst == NoRoom then measured else result.layout
 
 placeGraph :: LayoutMode -> Canvas -> Branches -> Distance -> Array Measured -> LayoutResult
-placeGraph mode = place (Whole mode)
+placeGraph mode = place (Standard mode)
 
-data PlacementMode = Whole LayoutMode | Manual Node | Automatic Node
-
-place :: PlacementMode -> Canvas -> Branches -> Distance -> Array Measured -> LayoutResult
-place placementMode canvas graph (Pixels spacing) measured = do
+place :: Search -> Canvas -> Branches -> Distance -> Array Measured -> LayoutResult
+place search canvas@{ viewport } graph (Pixels spacing) measured = do
   let
-    find items node = Array.find (\n -> n.node == node) items
     contact = inContactGroup graph
     -- Jay's group goes first so we can reserve space around it
     order a b = compare (contact b.node) (contact a.node)
       <> compare (graph.size b.node) (graph.size a.node)
       <> compare b.bounds.label.halfWidth a.bounds.label.halfWidth
-    mobileContactMargin = 48.0
-    desktopContactMargin = spacing * 0.42
-    margin = if canvas.viewport == Mobile then mobileContactMargin else desktopContactMargin
+    margin = spacing * 0.42
     pad box = box { halfWidth = box.halfWidth + margin, halfHeight = box.halfHeight + margin }
-    contactSpacing = 0.75
-    leafLinkSpacing = 0.70
-    parentMarker plan parentNode = _.bounds.marker <$> (parentNode >>= find plan.placed)
-    reserve previous parent item@{ node, bounds } issue = do
+    parentBounds plan parentNode = _.bounds <$> (parentNode >>= findNode plan.placed)
+    reserve plan parent item@{ node, bounds } issue = do
       let
-        plan = if node == Care then previous { boxes = map pad previous.boxes } else previous
-        edge = parent <#> \start -> { start, end: bounds.marker }
+        -- On phones the contact group already has its own region.
+        boxes = if node == Care && viewport == Desktop then map pad plan.boxes else plan.boxes
+        edge = parent <#> \b -> { start: b.marker, end: bounds.marker }
       { worst: max issue plan.worst
       , issues: if issue == Clear then plan.issues else plan.issues + 1
-      , boxes: [ markerBox node bounds, bounds.label ] <> plan.boxes
+      , boxes: [ markerBox node bounds, bounds.label ] <> boxes
       , lines: fromMaybe plan.lines (flip Array.cons plan.lines <$> edge)
       , placed: Array.cons item plan.placed
       }
-    prepare item = do
+    inset = if viewport == Mobile then 9.0 else min 28.0 (canvas.width * 0.016)
+    add plan item = do
       let
-        parentNode = graph.parent item.node
-        childOf n = graph.parent n.node == Just item.node
-        children = map (_.bounds >>> _.marker) (Array.filter childOf measured)
-      { item, parentNode, children }
-    add search minimumGap unitLength plan { item, parentNode, children } = do
-      let
-        parent = parentMarker plan parentNode
+        parent = parentBounds plan (graph.parent item.node)
         separation
-          | contact item.node = unitLength * contactSpacing
-          | Link _ <- (describe item.node).kind, Array.null children = unitLength * leafLinkSpacing
-          | otherwise = unitLength
-        rules =
-          { fromCare: parentNode == Just Care
-          , search
-          , region: regionFor canvas graph item.node
-          , spacing: separation
-          , clearance: minimumGap separation
-          }
-        { marker, label, issue } = placeNode rules plan children parent item
-        bounds = nodeBounds marker item.bounds.radius label
+          | contact item.node = spacing * 0.75
+          | Branch _ _ <- search = spacing
+          -- Keep enough room for labels on branches deepened by reconnecting.
+          | otherwise = spacing * 2.0 / toNumber (min 4 (Array.length (graph.path item.node)))
+        region = regionFor canvas graph item.node
+        rules = { viewport, search, region, margin: inset, spacing: separation }
+        children
+          | search == Standard Fresh && graph.size item.node > 1 = map (_.bounds >>> _.marker)
+            $ Array.filter (\child -> graph.parent child.node == Just item.node) measured
+          | otherwise = []
+        { marker, label, issue } = placeNode rules plan parent children item
+        bounds = Geometry.nodeBounds marker item.bounds.radius label
       reserve plan parent (item { bounds = bounds }) issue
-    movable item = case placementMode of
-      Whole _ -> true
-      Manual child -> Array.elem child (graph.path item.node)
-      Automatic child -> Array.elem child (graph.path item.node)
+    movable item = case search of
+      Standard _ -> true
+      Branch child _ -> Array.elem child (graph.path item.node)
     { yes: ordered, no: fixed } = Array.partition movable (Array.sortBy order measured)
     empty = { worst: Clear, issues: 0, boxes: [], lines: [], placed: [] }
-    keep plan item = reserve plan (parentMarker plan (graph.parent item.node)) item Clear
+    keep plan item = reserve plan (parentBounds plan (graph.parent item.node)) item Clear
     reserved = foldl keep empty fixed
-    run search minimumGap unitLength targets = do
-      let
-        result = foldl (add search minimumGap unitLength) reserved targets
-        layout = measured <#> \item -> fromMaybe item (find result.placed item.node)
-      { worst: result.worst, issues: result.issues, layout }
-    -- On narrow screens the last open space is often above or below Care
-    verticalSpread = 1.3
-    spreadVertically target@{ item: item@{ node, bounds } }
-      | node == Care || contact node = target
-      | otherwise = do
-        let
-          Position p = bounds.marker
-          middle = canvas.height / 2.0
-          marker = Position $ p { y = middle + verticalSpread * (p.y - middle) }
-        target { item = item { bounds = bounds { marker = marker } } }
-    compact = const 3.0
-    regular length = clamp 6.0 12.0 (length * 0.055)
-    widerSpacing = spacing * 1.25
-    retry threshold fallback primary targets = do
-      let
-        best = primary targets
-      if best.worst < threshold then best else betterLayout best (fallback targets)
-    standard = run (Standard Fresh) regular spacing
-      # retry Crossing (run (Standard Fresh) compact spacing)
-      # retry Obscured (run (Standard Fresh) compact widerSpacing)
-    fresh
-      | canvas.viewport == Mobile = standard
-        # retry Obscured (run (Standard Fresh) compact widerSpacing <<< map spreadVertically)
-      | otherwise = standard
-    local = run Local compact spacing
-    choose = case placementMode of
-      Automatic _ -> local
-      Manual _ -> \targets -> do
-        let
-          existing = local targets
-        -- A detailed search wins ties for a manual drop
-        if existing.worst == Clear
-        then existing
-        else betterLayout (run Detailed (const 2.0) spacing targets) existing
-      Whole Fresh -> fresh
-      Whole Rebalance -> run (Standard Rebalance) compact spacing # retry Crossing fresh
-  choose (map prepare ordered)
+    result = foldl add reserved ordered
+    layout = measured <#> \item -> fromMaybe item (findNode result.placed item.node)
+  { worst: result.worst, issues: result.issues, layout }

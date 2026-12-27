@@ -3,13 +3,9 @@ module Physics.Motion
   , Relation(..)
   , relation
   , isDescendant
-  , Progress(..)
-  , MotionSettings
-  , motionSettings
   , parentInfluence
   , branchForces
   , linkStrength
-  , separation
   , spring
   , settlingDuration
   , smoothstep
@@ -28,6 +24,8 @@ import Graph.Connections (Connections, lineage, parentOf)
 import Graph.Geometry (Distance(..))
 import Graph.Layout (Viewport(..))
 import Graph.Model (Node(..))
+import Hylograph.Forces.ManyBody as ManyBody
+import Hylograph.Transition.Tick (Easing, easeInCubic)
 
 newtype Steps = Steps Int
 
@@ -45,101 +43,64 @@ relation connections held node
     Just down -> Descendant (Steps down)
     Nothing -> Independent
 
+-- The same distance down the tree controls the pull and the delay on return.
+depth :: Relation -> Number
+depth = case _ of
+  Descendant (Steps steps) -> toNumber steps
+  Held -> 0.0
+  Parent -> 0.0
+  Independent -> 0.0
+
 isDescendant :: Relation -> Boolean
-isDescendant = case _ of
-  Descendant _ -> true
-  Held -> false
-  Parent -> false
-  Independent -> false
+isDescendant role = depth role > 0.0
 
-newtype Progress = Progress Number
-
-type MotionSettings =
-  { parentReach :: Distance, fullSwingDistance :: Distance, repulsion :: Number }
-
-motionSettings :: Viewport -> MotionSettings
-motionSettings = case _ of
-  Mobile -> { parentReach: Pixels 48.0, fullSwingDistance: Pixels 80.0, repulsion: 520.0 }
-  Desktop -> { parentReach: Pixels 76.0, fullSwingDistance: Pixels 125.0, repulsion: 840.0 }
-
-initialParentInfluence :: Number
-initialParentInfluence = 0.16
-
-parentInfluence :: MotionSettings -> Distance -> Number
-parentInfluence { parentReach: Pixels reach } (Pixels travel)
-  | travel <= 0.0 = initialParentInfluence
-  | otherwise = do
-    let
-      e = exp (-2.0 * travel / reach)
-    initialParentInfluence * reach * (1.0 - e) / ((1.0 + e) * travel)
+parentInfluence :: Viewport -> Distance -> Number
+parentInfluence viewport (Pixels travel) = do
+  let
+    reach = if viewport == Mobile then 48.0 else 76.0
+    influence = 0.16
+    e = exp (-2.0 * travel / reach)
+  if travel <= 0.0 then influence else influence * reach * (1.0 - e) / ((1.0 + e) * travel)
 
 branchForces ::
-  MotionSettings ->
-  Distance ->
-  { shortening :: Number, repulsion :: Number, distanceMin :: Distance, distanceMax :: Distance }
-branchForces { fullSwingDistance: Pixels scale, repulsion } (Pixels travel) = do
+  forall row. Viewport -> Distance -> { shortening :: Number, spread :: ManyBody.Config row }
+branchForces viewport (Pixels travel) = do
   let
-    activity = min 1.0 (travel / scale)
-  { shortening: 0.18 * activity
-  , repulsion: -repulsion * activity * activity
-  , distanceMin: Pixels 36.0
-  , distanceMax: Pixels 132.0
-  }
+    { fullSwing, repulsion } = case viewport of
+      Mobile -> { fullSwing: 80.0, repulsion: -520.0 }
+      Desktop -> { fullSwing: 125.0, repulsion: -840.0 }
+    activity = min 1.0 (travel / fullSwing)
+    spread =
+      ManyBody.defaultConfig
+        { strength = const (repulsion * activity * activity)
+        , distanceMin = 36.0
+        , distanceMax = 132.0
+        }
+  { shortening: 0.18 * activity, spread }
 
 -- A stretched link pulls, a shortening one lets the parent pass
 linkStrength :: { restLength :: Distance, currentLength :: Distance } -> Number
-linkStrength { restLength: Pixels rest, currentLength: Pixels current } = do
-  let
-    compression = 0.055
-    tension = 1.85
-  if current < rest then compression * current / rest else tension
-
-separation :: { padding :: Distance, maxPush :: Number, multiplier :: Number }
-separation = { padding: Pixels 8.0, maxPush: 0.45, multiplier: 3.4 }
+linkStrength { restLength: Pixels rest, currentLength: Pixels current }
+  | current < rest = 0.055 * current / rest
+  | otherwise = 1.85
 
 spring :: Milliseconds -> Relation -> { retention :: Number, strength :: Number }
 spring (Milliseconds elapsed) role = do
   let
-    baseRate = 0.032
-    delayPerStep = 0.22
-    activeStrength = 0.46
-    softStrength = 0.26
-    steps = case role of
-      Held -> 0
-      Descendant (Steps depth) -> depth
-      Parent -> 1
-      Independent -> 1
-    rate = baseRate / (1.0 + delayPerStep * toNumber (max 0 (steps - 1)))
+    rate = 0.032 / (1.0 + 0.22 * max 0.0 (depth role - 1.0))
     retention = exp (-rate * elapsed)
-    strength = case role of
-      Parent -> softStrength
-      Independent -> softStrength
-      Held -> activeStrength
-      Descendant _ -> activeStrength
+    strength = if role == Held || isDescendant role then 0.46 else 0.26
   { retention, strength: strength * rate * elapsed * (1.0 - retention) }
 
 settlingDuration :: Distance -> Milliseconds
-settlingDuration (Pixels travel) = do
-  let
-    shortest = 435.0
-    longest = 1120.0
-    base = 360.0
-    scale = 24.0
-  Milliseconds $ clamp shortest longest (base + scale * sqrt travel)
+settlingDuration (Pixels travel) = Milliseconds $ clamp 435.0 1120.0 (360.0 + 24.0 * sqrt travel)
 
-smoothstep :: Number -> Number
+smoothstep :: Easing
 smoothstep t = t * t * (3.0 - 2.0 * t)
 
-returnFactor :: Relation -> Progress -> Number
-returnFactor role (Progress progress) = do
+returnFactor :: Relation -> Easing
+returnFactor role progress = do
   let
-    delayPerLevel = 0.035
-    maxDelay = 0.08
-    delay = case role of
-      Descendant (Steps depth) -> min maxDelay (delayPerLevel * toNumber depth)
-      Parent -> 0.0
-      Held -> 0.0
-      Independent -> 0.0
+    delay = min 0.08 (0.035 * depth role)
     t = clamp 0.0 1.0 ((progress - delay) / (1.0 - delay))
-    u = 1.0 - t
-  u * u * u * (1.0 + 3.0 * t)
+  easeInCubic (1.0 - t) * (1.0 + 3.0 * t)

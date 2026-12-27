@@ -24,6 +24,7 @@
             "prelude",
             "refs",
             "transformers",
+            "tuples",
             "web-dom",
             "web-events",
             "web-html",

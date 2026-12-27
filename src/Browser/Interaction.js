@@ -18,7 +18,7 @@ export const supportsHoverImpl = () => matchMedia('(any-hover: hover)').matches
 export const samePointerImpl = (a, b) => a === b
 
 // Keep keyboard activation available when suppressing a click after a drag
-export const isPointerClickImpl = event => event.isTrusted && Boolean(event.detail || event.pointerType)
+export const isPointerClickImpl = event => event.isTrusted && Boolean(event.pointerType ?? event.detail)
 
 // Touch events keep the finger identities even when the browser cancels a pointer
 export function observeSwipeImpl(canvas, swipe) {

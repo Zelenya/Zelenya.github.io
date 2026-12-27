@@ -19,7 +19,7 @@ import Graph.Layout (Measured, Viewport(..))
 import Graph.Model (Connection, Kind(..), Node(..), describe, findNode)
 import Hylograph.Transition.RAF as RAF
 import Hylograph.Transition.Tick (easeInOutSin, easeOutBack)
-import Physics.Motion (motionSettings, parentInfluence)
+import Physics.Motion (parentInfluence)
 import Physics.Spacing (Located, Placement)
 import Random.LCG (Seed)
 import Web.DOM.DOMTokenList as Token
@@ -46,7 +46,7 @@ tug viewport parent project = do
       Desktop -> Pixels 9.0
       Mobile -> Pixels 7.0
     pull = limit reach (scale 0.12 axis)
-    response = parentInfluence (motionSettings viewport) (distance pull)
+    response = parentInfluence viewport (distance pull)
     stretch t
       | t <= 0.0 || t >= 1250.0 = 0.0
       | t < 670.0 = easeInOutSin (t / 670.0)

@@ -1,5 +1,6 @@
 module Physics.Spacing
-  ( Placement
+  ( Body
+  , Placement
   , Located
   , ConnectionPreview
   , placeTargetLabel
@@ -34,6 +35,7 @@ import Graph.Geometry
   , Rectangle
   , addOffsets
   , distance
+  , distanceBetween
   , offsetFrom
   , rectangleGap
   , translate
@@ -41,7 +43,8 @@ import Graph.Geometry
   )
 import Graph.Layout (Viewport(..))
 import Graph.Model (Node)
-import Hylograph.Transition.Tick (lerp)
+import Hylograph.Forces.Contain as Contain
+import Hylograph.Transition.Tick (lerp, lerpClamped)
 import Physics.Motion (Relation(..), isDescendant, smoothstep)
 import Physics.Ripple as Ripple
 
@@ -91,37 +94,24 @@ type LabelAdjustment = { offset :: Offset, direction :: LabelDirection }
 noAdjustment :: LabelAdjustment
 noAdjustment = { offset: zeroOffset, direction: Straight }
 
-type LabelAxis =
-  { marker :: Number, label :: Number, low :: Number, high :: Number, clearance :: Number }
-
-labelAxes ::
-  forall r.
-  Area r ->
-  NodeBounds ->
-  Offset ->
-  { slideAxis :: LabelAxis, inwardAxis :: LabelAxis, slideHorizontally :: Boolean }
-labelAxes area home movement = do
-  let
-    Position dot = translate home.marker movement
-    Position text = translate home.label.center movement
-    margin = 5.0
-    axis marker label half size gutter = do
-      let
-        low = half + margin - gutter
-      { marker, label, low, high: size - low, clearance: home.radius + half + margin }
-    x = axis dot.x text.x home.label.halfWidth area.width area.gutter
-    y = axis dot.y text.y home.label.halfHeight area.height 0.0
-  if abs (text.y - dot.y) > home.radius + home.label.halfHeight
-  then { slideAxis: x, inwardAxis: y, slideHorizontally: true }
-  else { slideAxis: y, inwardAxis: x, slideHorizontally: false }
-
 -- Keep the label on the same side through small reversals
 fitLabel :: forall r. Area r -> NodeBounds -> LabelAdjustment -> Offset -> LabelAdjustment
 fitLabel area home previous movement
   | movement == zeroOffset = noAdjustment
   | otherwise = do
     let
-      { slideAxis, inwardAxis, slideHorizontally } = labelAxes area home movement
+      Position dot = translate home.marker movement
+      Position text = translate home.label.center movement
+      margin = 5.0
+      axis marker label half size gutter = do
+        let
+          low = half + margin - gutter
+        { marker, label, low, high: size - low, clearance: home.radius + half + margin }
+      x = axis dot.x text.x home.label.halfWidth area.width area.gutter
+      y = axis dot.y text.y home.label.halfHeight area.height 0.0
+      slideHorizontally = abs (text.y - dot.y) > home.radius + home.label.halfHeight
+      slideAxis = if slideHorizontally then x else y
+      inwardAxis = if slideHorizontally then y else x
       Pixels moved = distance movement
       room = min (inwardAxis.label - inwardAxis.low) (inwardAxis.high - inwardAxis.label)
       approach = 24.0
@@ -152,7 +142,8 @@ fitLabel area home previous movement
     { offset, direction }
 
 type Body r =
-  { node :: Node
+  { index :: Int
+  , node :: Node
   , labelAdjustment :: LabelAdjustment
   , wave :: Ripple.Wave
   , labelShift :: Offset
@@ -166,16 +157,14 @@ type Body r =
 placements :: forall r. Milliseconds -> Array (Body r) -> Array Located
 placements now bodies = map _.item $ Array.sortWith _.index placed
   where
-  indexed = Array.mapWithIndex (\index body -> { index, body, layer: layer body }) bodies
-  placed = (mapAccumR place [] (Array.sortWith _.layer indexed)).value
+  placed = (mapAccumR place [] (Array.sortWith layer bodies)).value
   layer body = case body.relation of
     Held -> 4
     Descendant _ -> 2
     Parent -> 1
     Independent -> if body.nodeOffset == zeroOffset then 0 else 1
-  place foreground { index, body, layer: paintLayer } = do
+  place foreground body@{ index, home, nodeOffset } = do
     let
-      { home, nodeOffset } = body
       labelOrigin = translate home.label.center nodeOffset
       center = translate home.marker nodeOffset
       extent = home.radius + 2.0
@@ -189,8 +178,7 @@ placements now bodies = map _.item $ Array.sortWith _.index placed
       fade level other = do
         let
           nearest = min (rectangleGap marker other.box) (rectangleGap label other.box)
-          fraction = clamp 0.0 1.0 (nearest / other.fadeRadius)
-        min level (lerp dimmest 1.0 fraction)
+        min level (lerpClamped dimmest 1.0 (nearest / other.fadeRadius))
       visibility
         | not (isDescendant body.relation) = NoDelay $ foldl fade 1.0 foreground
         | Array.any (\other -> rectangleGap label other.box < -overlapTolerance) foreground =
@@ -203,25 +191,10 @@ placements now bodies = map _.item $ Array.sortWith _.index placed
         | nodeOffset == zeroOffset = foreground
         | isCovered visibility = add marker foreground
         | otherwise = add marker (add label foreground)
-    { accum: visible
-    , value:
-        { index
-        , item:
-            { node: body.node
-            , marker: center
-            , radius: home.radius
-            , labelOrigin
-            , label
-            , pose:
-                { nodeOffset
-                , labelOffset
-                , layer: paintLayer
-                , visibility
-                , ring: Ripple.ring now body.wave
-                }
-            }
-        }
-    }
+      pose =
+        { nodeOffset, labelOffset, layer: layer body, visibility, ring: Ripple.ring now body.wave }
+      item = { node: body.node, marker: center, radius: home.radius, labelOrigin, label, pose }
+    { accum: visible, value: { index, item } }
 
 -- Hit testing uses the actual marker radius, without the extra clearance used for fading.
 type Located =
@@ -254,10 +227,9 @@ placeTargetLabel area items previous { held, target } = do
     clearance = Pixels 5.0
     fallbackClearance = Pixels 3.0
     radius = target.radius + ringClearance
-    inset half size = clamp (half + edgeMargin) (size - half - edgeMargin)
-    at x y =
-      target.label
-        { center = Position { x: inset halfWidth area.width x, y: inset halfHeight area.height y } }
+    canvas = Contain.rectangle 0.0 0.0 area.width area.height
+    project = Contain.project canvas edgeMargin halfWidth halfHeight
+    at x y = target.label { center = Position (project x y) }
     -- A multi-line title can cover the whole ring and both nearby slots
     beside = held.label.halfWidth + halfWidth + labelGap
     beyond = held.label.halfHeight + halfHeight + labelGap
@@ -293,7 +265,7 @@ placeTargetLabel area items previous { held, target } = do
         box = at point.x point.y
       if open (Pixels 0.0) box
       then Just box
-      else minimumBy (comparing (distance <<< offsetFrom center <<< _.center))
+      else minimumBy (comparing (distanceBetween center <<< _.center))
         $ Array.filter (open clearance) candidates
     chosen = case previous of
       Just old

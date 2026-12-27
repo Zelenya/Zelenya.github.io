@@ -8,6 +8,7 @@ import Control.Alt ((<|>))
 import Control.Monad.Maybe.Trans (MaybeT(..), lift, runMaybeT)
 import Data.Array as Array
 import Data.Foldable (for_)
+import Data.Int as Int
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Number (abs)
 import Data.Traversable (for)
@@ -17,7 +18,15 @@ import Effect.Uncurried (EffectFn3, runEffectFn3)
 import Graph.Connections (Connections, edges, original, parentOf)
 import Graph.Connections as Connections
 import Graph.Geometry
-  (NodeBounds, Offset(..), Position(..), distance, offsetFrom, translate, zeroOffset)
+  ( Distance(..)
+  , NodeBounds
+  , Offset(..)
+  , Position(..)
+  , distanceBetween
+  , offsetFrom
+  , translate
+  , zeroOffset
+  )
 import Graph.Geometry as Geometry
 import Graph.Layout (Canvas, Measured, Viewport)
 import Graph.Model (findNode, Connection, Node(..), describe, nodeForKey, nodes)
@@ -42,6 +51,7 @@ import Web.DOM.Node as DOM
 import Web.DOM.ParentNode (QuerySelector(..), querySelector)
 import Web.HTML (window)
 import Web.HTML.HTMLElement as HTMLElement
+import Web.HTML.Window as Window
 
 type Drawing =
   { canvas :: Canvas
@@ -56,9 +66,9 @@ type View =
   , rearranged :: Boolean
   , feedback :: Feedback
   , restoreFeedback :: Effect Unit
-  , origin :: Position
+  , localPoint :: Position -> Distance -> Position
   , moveFocus :: Node -> FocusMove -> Effect Unit
-  , keyboardFocus :: Effect (Maybe Node)
+  , revealFocus :: Effect Unit
   , announce :: String -> Effect Unit
   , rest :: Effect Unit
   , beginReturn :: Effect Unit
@@ -90,16 +100,14 @@ setVisibility :: Element -> Visibility -> Effect Unit
 setVisibility element visibility = do
   let
     level = opacity visibility
-    delayed = case visibility of
-      Crowded -> true
-      NoDelay _ -> false
-  setClass element "crowded" delayed
+  setClass element "crowded" (visibility == Crowded)
   runEffectFn3 setStylePropertyImpl element "--visibility" (if level == 1.0 then "" else show level)
 
 type NodeElement =
   { node :: Node
   , item :: Element
-  , native :: Maybe Element
+  , focus :: Effect Unit
+  , configure :: Connections -> Effect Unit
   , marker :: Element
   , label :: Element
   , drawn :: Ref.Ref Placement
@@ -120,17 +128,11 @@ renderNode { item, drawn } next@{ nodeOffset, labelOffset, layer, visibility } =
   let
     px n = show n <> "px"
     style name value = runEffectFn3 setStylePropertyImpl item name value
-  when (previous.nodeOffset /= nodeOffset) do
-    let
-      Offset delta = nodeOffset
-    style "translate" (if nodeOffset == zeroOffset then "" else px delta.x <> " " <> px delta.y)
-  when (previous.labelOffset /= labelOffset) do
-    let
-      Offset shift = labelOffset
-    style "--label-adjustment"
-      $ if labelOffset == zeroOffset
-        then ""
-        else "translate(" <> px shift.x <> ", " <> px shift.y <> ")"
+    offset name fmt prev nextOffset@(Offset { x, y }) = when (prev /= nextOffset)
+      $ style name (if nextOffset == zeroOffset then "" else fmt (px x) (px y))
+  offset "translate" (\x y -> x <> " " <> y) previous.nodeOffset nodeOffset
+  offset "--label-adjustment" (\x y -> "translate(" <> x <> ", " <> y <> ")") previous.labelOffset
+    labelOffset
   when (previous.layer /= layer) $ style "--layer" (if layer == 0 then "" else show layer)
   when (previous.visibility /= visibility) do
     setVisibility item visibility
@@ -156,10 +158,10 @@ newtype Page =
   Page
     { canvas :: Element
     , careButton :: Element
-    , status :: Element
+    , announce :: String -> Effect Unit
     , elements :: Array NodeElement
     , lines :: Array LineElement
-    , destination :: Ref.Ref (Maybe Node)
+    , select :: Maybe Node -> Effect Unit
     , discovery :: Ref.Ref Feedback.Discovery
     }
 
@@ -175,23 +177,48 @@ bindPage canvas = runMaybeT do
     label <- find item ".label"
     native <- lift $ runMaybeT $ find item "a, button"
     drawn <- lift $ Ref.new atRest
-    pure { node, item, marker, label, native, drawn }
+    let
+      control = fromMaybe item native
+      focus = for_ (HTMLElement.fromElement control) HTMLElement.focus
+      configure connections = do
+        let
+          editable = not (Array.null (Connections.availableParents connections node))
+          name = maybe "" (_.label <<< describe) (parentOf connections node)
+          navigation = "ArrowLeft ArrowRight ArrowUp ArrowDown Home"
+          shortcuts =
+            if editable then navigation <> " Shift+ArrowLeft Shift+ArrowRight" else navigation
+        -- Allow arrow focus on static nodes without adding them to the Tab order.
+        unless (isJust native)
+          $ Element.setAttribute "tabindex" (if editable then "0" else "-1") item
+        Element.setAttribute "aria-keyshortcuts" shortcuts control
+        if editable
+        then Element.setAttribute "aria-description"
+          ("Connected to " <> name <> ". Shift and left or right arrow to reconnect.") control
+        else Element.removeAttribute "aria-description" control
+    pure { node, item, marker, label, focus, configure, drawn }
   lines <- for (edges original) \{ child } -> do
     line <- find svg ("line[data-child=\"" <> (describe child).key <> "\"]")
     drawn <- lift $ Ref.new Nothing
     pure { line, drawn }
   destination <- lift $ Ref.new Nothing
   discovery <- lift $ Ref.new Feedback.Exploring
-  pure $ Page { canvas, careButton, status, elements, lines, destination, discovery }
+  let
+    announce = flip DOM.setTextContent (Element.toNode status)
+    select next = do
+      previous <- Ref.read destination
+      when (previous /= next) do
+        for_ (previous >>= findNode elements) \old -> do
+          setClass old.item "destination" false
+          runEffectFn3 setStylePropertyImpl old.item "--lean" ""
+        for_ (next >>= findNode elements) \new -> setClass new.item "destination" true
+        Ref.write next destination
+  pure $ Page { canvas, careButton, announce, elements, lines, select, discovery }
 
 measureNode :: DOMRect -> NodeElement -> Effect Measured
 measureNode canvas entry = ado
   marker <- Element.getBoundingClientRect entry.marker
   label <- Element.getBoundingClientRect entry.label
   in { node: entry.node, bounds: boundsFor { canvas, marker, label } }
-
-controlFor :: NodeElement -> Element
-controlFor entry = fromMaybe entry.item entry.native
 
 type Endpoint = { node :: Node, marker :: Position, item :: Element, drawn :: Ref.Ref Placement }
 
@@ -214,7 +241,7 @@ prepareConnection { viewport, reduced } endpoints { line, drawn } { child, paren
   source <- MaybeT $ pure $ findNode endpoints parent
   target <- MaybeT $ pure $ findNode endpoints child
   let
-    restLength = distance (offsetFrom source.marker target.marker)
+    restLength = distanceBetween source.marker target.marker
     fromCare = parent == Care
     stretchOpacity = connectionOpacity viewport { fromCare, restLength }
     render preview = do
@@ -226,25 +253,23 @@ prepareConnection { viewport, reduced } endpoints { line, drawn } { child, paren
       to <- Ref.read target.drawn
       previous <- Ref.read drawn
       let
-        start@(Position a) = translate origin.marker from.nodeOffset
-        end@(Position b) = translate target.marker to.nodeOffset
-        factor = stretchOpacity (distance (offsetFrom start end))
+        start = translate origin.marker from.nodeOffset
+        end = translate target.marker to.nodeOffset
+        factor = stretchOpacity (distanceBetween start end)
         visibility = connectionVisibility from.visibility to.visibility
         selected = isJust joining
+        changed :: forall a. Eq a => (LinePose -> a) -> a -> Effect Unit -> Effect Unit
+        changed get value = when (maybe true (\old -> get old /= value) previous)
+        point suffix (Position p) = do
+          Element.setAttribute ("x" <> suffix) (show p.x) line
+          Element.setAttribute ("y" <> suffix) (show p.y) line
       when (selected && not reduced && origin.node /= Care) $ leanToward origin.item start end
-      when (maybe true (\old -> old.selected /= selected) previous)
-        $ setClass line "joining" selected
-      when (maybe true (\old -> old.start /= start) previous) do
-        Element.setAttribute "x1" (show a.x) line
-        Element.setAttribute "y1" (show a.y) line
-      when (maybe true (\old -> old.end /= end) previous) do
-        Element.setAttribute "x2" (show b.x) line
-        Element.setAttribute "y2" (show b.y) line
-      when (maybe true (\old -> old.visibility /= visibility) previous)
-        $ setVisibility line visibility
-      when (maybe true (\old -> old.factor /= factor) previous)
-        $ runEffectFn3 setStylePropertyImpl line "--stretch"
-            (if factor == 1.0 then "" else show factor)
+      changed _.selected selected $ setClass line "joining" selected
+      changed _.start start $ point "1" start
+      changed _.end end $ point "2" end
+      changed _.visibility visibility $ setVisibility line visibility
+      changed _.factor factor $ runEffectFn3 setStylePropertyImpl line "--stretch"
+        (if factor == 1.0 then "" else show factor)
       Ref.write (Just { start, end, factor, visibility, selected }) drawn
   lift $ setClass line "care-connection" fromCare
   pure render
@@ -291,8 +316,9 @@ createView ::
 createView (Page page) settings requested = runMaybeT do
   let
     { viewport, reduced, seed, previousGraph, requestFrame } = settings
-    { canvas, elements, careButton, status, lines, destination } = page
+    { canvas, elements, careButton, announce, lines, select } = page
   win <- lift window
+  initialScroll <- lift $ Window.scrollY win
   lift $ setClass canvas "interactive" true
   lift $ setClass canvas "restored" false
   area@{ width, height } <- lift $ Element.getBoundingClientRect canvas
@@ -353,24 +379,7 @@ createView (Page page) settings requested = runMaybeT do
     Element.setAttribute "aria-label" ("Care — " <> action) careButton
     Element.setAttribute "title" action careButton
     Element.removeAttribute "disabled" careButton
-    for_ elements \entry@{ node, item, native } -> do
-      let
-        control = controlFor entry
-        availableParents = Connections.availableParents connections node
-        name = maybe "" (\n -> (describe n).label) (parentOf connections node)
-        navigation = "ArrowLeft ArrowRight ArrowUp ArrowDown Home"
-      -- Allow arrow focus on static nodes without adding them to the Tab order
-      unless (isJust native)
-        $ Element.setAttribute "tabindex" (if Array.null availableParents then "-1" else "0") item
-      if Array.null availableParents
-      then do
-        Element.setAttribute "aria-keyshortcuts" navigation control
-        Element.removeAttribute "aria-description" control
-      else do
-        Element.setAttribute "aria-keyshortcuts" (navigation <> " Shift+ArrowLeft Shift+ArrowRight")
-          control
-        Element.setAttribute "aria-description"
-          ("Connected to " <> name <> ". Shift and left or right arrow to reconnect.") control
+    for_ elements \entry -> entry.configure connections
   let
     moveFocus node direction = do
       target <- case direction of
@@ -380,9 +389,9 @@ createView (Page page) settings requested = runMaybeT do
             pose <- Ref.read entry.drawn
             pure { node: entry.node, marker: translate entry.marker pose.nodeOffset }
           pure (nearest arrow node markers)
-      let
-        control = controlFor <$> (target >>= findNode elements)
-      for_ (control >>= HTMLElement.fromElement) HTMLElement.focus
+      for_ (target >>= findNode elements) _.focus
+      -- Focusing the active button again won't scroll it into view.
+      when (node == Care && target == Just Care) (reveal Care)
     selected selector = do
       item <- find canvas selector
       key <- lift $ Element.id item
@@ -390,9 +399,18 @@ createView (Page page) settings requested = runMaybeT do
     focused = selected "li:focus-visible, li:has(:focus-visible)"
     restoreFeedback =
       runMaybeT (focused <|> selected ".hover-enabled li:hover") >>= feedback.highlightPath
-    keyboardFocus = runMaybeT focused
-    origin = Position { x: area.left, y: area.top }
-    announce = flip DOM.setTextContent (Element.toNode status)
+    revealFocus = runMaybeT focused >>= flip for_ reveal
+    documentTop = area.top + initialScroll
+    localPoint (Position point) (Pixels scroll) =
+      Position { x: point.x - area.left, y: point.y - documentTop + scroll }
+    reveal node = for_ (findNode nodeBounds node) \{ bounds } -> do
+      viewportHeight <- Int.toNumber <$> Window.innerHeight win
+      scrollY <- Window.scrollY win
+      let
+        { center: Position center, halfHeight } = bounds.footprint
+        y = documentTop - scrollY + center.y
+      when (y - halfHeight < 8.0 || y + halfHeight > viewportHeight - 8.0)
+        $ Window.scrollBy 0 (Int.round (y - viewportHeight / 2.0)) win
     highlightReconnections enabled = for_ changedConnections \{ item, line } -> do
       setClass item "receiving" enabled
       setClass line "joined" enabled
@@ -406,14 +424,6 @@ createView (Page page) settings requested = runMaybeT do
       setClass canvas "moving" true
       markDrag (Just node) availableParents
     clearDrag = markDrag Nothing []
-    select next = do
-      previous <- Ref.read destination
-      when (previous /= next) do
-        for_ (previous >>= findNode elements) \old -> do
-          setClass old.item "destination" false
-          runEffectFn3 setStylePropertyImpl old.item "--lean" ""
-        for_ (next >>= findNode elements) \new -> setClass new.item "destination" true
-        Ref.write next destination
     render preview placements = do
       select (map _.parent preview)
       for_ (Array.zipWith renderNode elements placements) identity
@@ -430,8 +440,8 @@ createView (Page page) settings requested = runMaybeT do
     , feedback
     , restoreFeedback
     , moveFocus
-    , keyboardFocus
-    , origin
+    , revealFocus
+    , localPoint
     , announce
     , hold
     , release: feedback.clearFeedback *> select Nothing *> clearDrag

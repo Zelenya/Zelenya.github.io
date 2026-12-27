@@ -13,7 +13,7 @@ import Data.Traversable (for)
 import Effect (Effect)
 import Effect.Console (log)
 import Graph.Connections (Connections, lineage, original, parentOf, reconnect)
-import Graph.Geometry (Distance(..), Position(..), axisGap, nodeBounds)
+import Graph.Geometry (Distance(..), Position(..), axisGap, distanceBetween, nodeBounds)
 import Graph.Layout (Canvas, Measured, Viewport(..), branches, initialPositions)
 import Graph.Model (Node(..), describe)
 import Graph.Model as Model
@@ -43,8 +43,12 @@ runTests = do
     Just next -> do
       let
         moved = moveBranch canvas next Design start
-      (moved /= start && Array.take (Array.length fixed) moved == fixed)
-        <?> "Only Design and its branch should move"
+      case map _.bounds.marker moved of
+        [ care, art, design, _ ]
+          | Array.take (Array.length fixed) moved == fixed -> distanceBetween design art
+            < distanceBetween design care
+            <?> "Design should sit closer to Art than Care"
+        _ -> Failed "Only Design and its branch should move"
   log "Care shuffles two or three connections within four markers and keeps neighbours still"
   let
     -- These seeds leave room for a third move that would carry a fifth marker
@@ -54,7 +58,7 @@ runTests = do
     before = (placeGraph Fresh canvas tree (Pixels 120.0) measured).layout
   checkShuffle (mkSeed 4) canvas before
 
-  log "The full graph fits a narrow phone before and after reconnecting Writing to Care"
+  log "Narrow phone layouts fit after reconnecting, rebalancing and rebuilding deep branches"
   let
     phone = { width: 320.0, height: 1280.0, viewport: Mobile }
     seed = mkSeed 1339159399
@@ -68,15 +72,36 @@ runTests = do
           | Model.Project Model.ComingSoon <- kind = 19.0
           | otherwise = 10.0
       { node, bounds: nodeBounds center 7.0 { center, halfWidth, halfHeight } }
+    fresh layoutSeed graph = arrange Fresh layoutSeed phone graph (map measure Model.nodes)
     check graph = quickCheck' 1 <<< checkLayout phone graph Model.nodes false
-  initial <- arrange Fresh seed phone original (map measure Model.nodes)
+    markers = map _.bounds.marker
+    link child parent = { child, parent }
+    withEdits edits run = case foldM reconnect original edits of
+      Nothing -> quickCheck' 1 (Failed "Invalid test reconnection")
+      Just graph -> run graph
+    stable layoutSeed child parent layout = withEdits [ link child parent ] \graph -> do
+      let
+        moved = moveBranch phone graph child layout
+      resized <- arrange Rebalance layoutSeed phone graph moved
+      quickCheck' 1 $ markers resized == markers moved <?> "Rebalancing moved a valid branch"
+  initial <- fresh seed original
   check original initial
-  case reconnect original { child: Writing, parent: Care } of
-    Nothing -> quickCheck' 1 (Failed "Expected Writing to be reconnectable to Care")
-    Just graph -> do
-      check graph (moveBranch phone graph Writing initial)
-      arrange Rebalance seed phone graph initial >>= check graph
   checkShuffle seed phone initial
+  withEdits [ link Writing Care ] \graph -> do
+    check graph (moveBranch phone graph Writing initial)
+    arrange Rebalance seed phone graph initial >>= check graph
+  stable seed Art Play initial
+  -- A line behind a label should not trigger a full rebuild
+  fresh (mkSeed 2) original >>= stable (mkSeed 2) Engineering Design
+  withEdits
+    [ link Engineering Gardening
+    , link Play Engineering
+    , link Art Play
+    , link Teaching Drawing
+    , link Stories Teaching
+    , link FunctionalProgramming Writing
+    ]
+    \graph -> fresh (mkSeed 2) graph >>= quickCheck' 1 <<< checkLayout phone graph Model.nodes true
 
 checkShuffle :: Seed -> Canvas -> Array Measured -> Effect Unit
 checkShuffle seed canvas before = do
@@ -123,31 +148,35 @@ branchPlacement = do
     issue -> checkLayout canvas original nodes (issue == Obscured) result.layout
 
 checkLayout :: Canvas -> Connections -> Array Node -> Boolean -> Array Measured -> Result
-checkLayout { width, height } graph nodes allowObscured layout = do
+checkLayout { width, height } graph nodes allowCoveredLabels layout = do
   let
     center = Position { x: width / 2.0, y: height / 2.0 }
     markerFor node = _.bounds.marker <$> Array.find (\entry -> entry.node == node) layout
     markers = layout <#> \{ bounds } ->
       { center: bounds.marker, halfWidth: bounds.radius, halfHeight: bounds.radius }
+    targets = map _ { halfWidth = 22.0, halfHeight = 22.0 } markers
     labels = map _.bounds.label layout
     boxes = markers <> labels
     inside { center: Position p, halfWidth, halfHeight } =
       min p.x (width - p.x) >= halfWidth && min p.y (height - p.y) >= halfHeight
-    separated i box = all (\other -> axisGap box other >= 0.0) $ Array.drop (i + 1) boxes
+    separated items =
+      allWithIndex (\i box -> all (\other -> axisGap box other >= 0.0) (Array.drop (i + 1) items))
+        items
     visible child = case parentOf graph child >>= markerFor, markerFor child of
       Just start, Just end -> do
         let
           misses box = not $ clips { start, end } box
-        all misses labels
+          clear item = Just item.node == parentOf graph child || misses item.bounds.label
+        (allowCoveredLabels || all clear layout)
           && all (\box -> box.center == start || box.center == end || misses box) markers
       _, _ -> child == Care || child == Jay
     failure reason = Failed $ reason <> " at " <> show width <> " × " <> show height
     check
       | map _.node layout /= nodes = failure "Nodes changed or reordered"
       | markerFor Care /= Just center = failure "Care moved"
-      | not (all inside boxes) = failure "Marker or label outside the canvas"
-      | not (allWithIndex separated boxes) = failure "Overlapping markers or labels"
-      | allowObscured = Success
+      | not (all inside (targets <> labels)) = failure "Tap target or label outside the canvas"
+      | not (separated targets) = failure "Overlapping tap targets"
+      | not (separated boxes) = failure "Overlapping markers or labels"
       | Just child <- Array.find (not <<< visible) nodes =
         failure $ "Blocked connection to " <> (describe child).key
       | otherwise = Success

@@ -12,7 +12,6 @@ module Graph.Geometry
   , rectangleGap
   , intersects
   , crosses
-  , narrowAngle
   , unitVector
   , zeroOffset
   , stationary
@@ -22,6 +21,7 @@ module Graph.Geometry
   , offsetFrom
   , translate
   , distance
+  , distanceBetween
   )
   where
 
@@ -71,6 +71,9 @@ translate (Position p) (Offset delta) = Position { x: p.x + delta.x, y: p.y + de
 
 distance :: Offset -> Distance
 distance (Offset { x, y }) = Pixels $ sqrt (x * x + y * y)
+
+distanceBetween :: Position -> Position -> Distance
+distanceBetween a b = distance (offsetFrom a b)
 
 type Rectangle = { center :: Position, halfWidth :: Number, halfHeight :: Number }
 
@@ -139,12 +142,3 @@ crosses a b = opposite a b && opposite b a
           Offset p = offsetFrom edge.start point
         d.x * p.y - d.y * p.x
     side other.start * side other.end < 0.0
-
--- Nearly parallel connections can look like a single line
-narrowAngle :: Position -> Position -> Position -> Boolean
-narrowAngle origin a b = do
-  let
-    Offset u = offsetFrom origin a
-    Offset v = offsetFrom origin b
-    tangentThreshold = 0.55
-  abs (u.x * v.y - u.y * v.x) < tangentThreshold * (u.x * v.x + u.y * v.y)

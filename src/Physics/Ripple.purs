@@ -6,7 +6,16 @@ import Data.Maybe (Maybe(..))
 import Data.Number (pow)
 import Data.Time.Duration (Milliseconds(..))
 import Graph.Geometry
-  (Distance(..), Offset(..), Position, addOffsets, distance, offsetFrom, scale, translate)
+  ( Distance(..)
+  , Offset(..)
+  , Position
+  , addOffsets
+  , distance
+  , distanceBetween
+  , offsetFrom
+  , scale
+  , translate
+  )
 import Hylograph.Transition.Tick (easeOutQuad, lerp)
 import Physics.Motion (smoothstep)
 
@@ -41,7 +50,7 @@ sweep source now from to = do
         relative@(Offset delta) = offsetFrom from point
         ahead = delta.x * direction.x + delta.y * direction.y
         nearest = translate from (scale (min travel ahead) axis)
-      if ahead < 0.0 || distance (offsetFrom nearest point) > Pixels range
+      if ahead < 0.0 || distanceBetween nearest point > Pixels range
       then Ready
       else do
         let
@@ -61,8 +70,8 @@ sweep source now from to = do
       wave@(Passing _ _) -> wave
       -- A single sample can cross the entire dot after pausing outside it
       Latched
-        | distance (offsetFrom from point) > Pixels (range + 20.0) -> encounter point range
-        | distance (offsetFrom to point) > Pixels (range + 20.0) -> Ready
+        | distanceBetween from point > Pixels (range + 20.0) -> encounter point range
+        | distanceBetween to point > Pixels (range + 20.0) -> Ready
         | otherwise -> Latched
 
 active :: Wave -> Boolean
