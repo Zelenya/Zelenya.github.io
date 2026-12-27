@@ -6,6 +6,7 @@ module Graph.Model
   , Connection
   , nodes
   , describe
+  , isProject
   , findNode
   , nodeForKey
   , alternativeParents
@@ -89,6 +90,14 @@ nodes =
   , LinkedIn
   , CV
   ]
+
+isProject :: Node -> Boolean
+isProject node = case (describe node).kind of
+  Project _ -> true
+  Concept -> false
+  CareRoot -> false
+  Link _ -> false
+  Contact -> false
 
 describe :: Node -> Details
 describe = case _ of

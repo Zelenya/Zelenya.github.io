@@ -12,7 +12,7 @@ import Data.Array as Array
 import Data.Foldable (for_, intercalate)
 import Data.Function.Uncurried (Fn2, runFn2)
 import Data.Int as Int
-import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
+import Data.Maybe (Maybe(..), isJust, maybe)
 import Data.Time.Duration (Milliseconds(..))
 import Data.Traversable (for, traverse)
 import Effect (Effect)
@@ -63,7 +63,6 @@ type ControllerConfig =
 type Handlers =
   { view :: View.View
   , down :: Node -> Press -> Effect Boolean
-  , requestFrame :: Effect Unit
   , whenIdle :: (View.View -> Effect Unit) -> Effect Unit
   , clearPreviousPointer :: Effect Unit
   , move :: Pointer.PointerEvent -> Position -> BrowserSnapshot -> Effect Unit
@@ -140,9 +139,7 @@ installListeners win canvas bindings = do
         previous = _.world <$> update
         requested = (_.drawing <$> update) <|> (_.view.drawing <$> prior)
         previousGraph = maybe original _.view.drawing.connections prior
-      measured <- View.createView bindings
-        { viewport, reduced, seed, previousGraph, requestFrame: withActive _.requestFrame }
-        requested
+      measured <- View.createView bindings { viewport, reduced, seed, previousGraph } requested
       handlers <- for measured \view ->
         createHandlers { window: win, suppressClick, history, redraw, previous, view }
       Ref.write handlers activeHandlers
@@ -253,7 +250,8 @@ installListeners win canvas bindings = do
     when (node == Care) (withActive _.care)
     -- A touch pointer leaves before click, and dragged clicks are suppressed in capture
     when (isPointerClickImpl event) do
-      tapped <- Element.closest (QuerySelector "main:not(.hover-enabled) .project") target
+      tapped <-
+        Element.closest (QuerySelector "main:not(.hover-enabled) :is(.project, .link)") target
       -- Let the focus scroll settle before starting the one-shot highlight
       when (isJust tapped) $ void $ RAF.requestAnimationFrame \_ -> withIdleView \view ->
         view.feedback.tap node
@@ -321,13 +319,9 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
         tickHover = do
           let
             next = Sim.tickHover world now
-          tug <- view.feedback.tugAt now
-          save phase next
-          if Sim.rippling next || isJust tug
-          then do
-            view.render Nothing (map (fromMaybe _.pose tug) (Sim.placements next))
-            requestFrame
-          else view.rest
+          if Sim.rippling next
+          then render phase next *> requestFrame
+          else save phase next *> view.rest
       case phase of
         Idle -> tickHover
         Pressed _ _ FromIdle -> tickHover
@@ -445,7 +439,6 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
       Just next -> do
         let
           bounds = moveBranch layout.canvas next child layout.bounds
-        view.feedback.reconnected
         change world next bounds (describeMove { child, parent })
         pure true
     cycle child step = whenFree false \world _ ->
@@ -563,7 +556,6 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
   pure
     { view
     , down
-    , requestFrame
     , whenIdle
     , clearPreviousPointer
     , move

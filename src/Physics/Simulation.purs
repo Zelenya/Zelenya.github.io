@@ -50,7 +50,7 @@ import Graph.Geometry
   , zeroOffset
   )
 import Graph.Layout (Measured, Viewport)
-import Graph.Model (findNode, Node(..))
+import Graph.Model (findNode, isProject, Node(..))
 import Hylograph.Forces.Contain as Contain
 import Hylograph.Forces.Link as Link
 import Hylograph.Forces.ManyBody as ManyBody
@@ -145,8 +145,10 @@ grab connections held settling (World world) = do
   let
     -- Grab the dot where it appears and let the ring finish without moving it again
     grip body = case body.wave of
-      Ripple.Passing began _ ->
-        (applyWave world.region world.paintedAt body) { wave = Ripple.Passing began zeroOffset }
+      Ripple.Passing began (Just _) ->
+        (applyWave world.region world.paintedAt body)
+          { wave = Ripple.Passing began (Just zeroOffset) }
+      Ripple.Passing _ Nothing -> body
       Ripple.Ready -> body
       Ripple.Latched -> body
     simulated = world.displayed <#> \displayedBody -> do
@@ -207,8 +209,12 @@ sweep source now from to = do
       if wave == body.wave then body else body { wave = wave }
 
 hover :: World -> Milliseconds -> Position -> Position -> World
-hover (World world) now from to =
-  World $ world { displayed = map (sweep Ripple.Pointer now from to) world.displayed }
+hover (World world) now from to = do
+  let
+    pass = sweep Ripple.Pointer now from to
+    approach = sweep Ripple.ProjectPointer now from to
+    respond body = if isProject body.node then approach body else pass body
+  World $ world { displayed = map respond world.displayed }
 
 advanceWave :: Milliseconds -> NodeState -> NodeState
 advanceWave now body
@@ -230,7 +236,8 @@ applyWave :: Contain.Region -> Milliseconds -> NodeState -> NodeState
 applyWave region now body = case body.wave of
   Ripple.Ready -> body
   Ripple.Latched -> body
-  Ripple.Passing start vector -> do
+  Ripple.Passing _ Nothing -> body
+  Ripple.Passing start (Just vector) -> do
     let
       delta = Ripple.displacement now start vector
       before = marker body

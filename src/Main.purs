@@ -32,14 +32,15 @@ renderNode node = do
     info = describe node
     label = elem Span [ F.attr "textContent" info.label ] []
     drawing = elem Span
-      [ F.class_ "drawing", F.attr "style" ("--strip: url(img/pics/" <> info.key <> ".png)") ]
-      []
+      [ F.class_ "drawing", F.attr "style" ("--strip: url(img/pics/" <> info.key <> ".png)") ] []
+    icon = elem Span
+      [ F.class_ "icon", F.attr "style" ("mask-image: url(img/icons/" <> info.key <> ".svg)") ] []
     artwork = case info.kind of
       CareRoot -> [ drawing ]
       Project _ -> [ drawing ]
       Concept -> []
       Contact -> []
-      Link _ -> []
+      Link _ -> [ icon ]
     content caption =
       [ elem Span [ F.class_ "mark", F.attr "aria-hidden" "true" ] artwork
       , elem Span [ F.class_ "label" ] ([ label ] <> caption)

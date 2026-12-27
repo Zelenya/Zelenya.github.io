@@ -167,7 +167,7 @@ newtype Page =
     , elements :: Array NodeElement
     , lines :: Array LineElement
     , select :: Maybe Node -> Effect Unit
-    , discovery :: Ref.Ref Feedback.Discovery
+    , firstIdle :: Ref.Ref Boolean
     }
 
 -- An edit changes a line's source, never its child or the DOM element representing it
@@ -204,8 +204,8 @@ bindPage canvas = runMaybeT do
     line <- find svg ("line[data-child=\"" <> (describe child).key <> "\"]")
     drawn <- lift $ Ref.new Nothing
     pure { line, drawn }
+  firstIdle <- lift $ Ref.new true
   destination <- lift $ Ref.new Nothing
-  discovery <- lift $ Ref.new Feedback.Exploring
   let
     announce = flip DOM.setTextContent (Element.toNode status)
     select next = do
@@ -216,7 +216,7 @@ bindPage canvas = runMaybeT do
           runEffectFn3 setStylePropertyImpl old.item "--lean" ""
         for_ (next >>= findNode elements) \new -> setClass new.item "destination" true
         Ref.write next destination
-  pure $ Page { canvas, careButton, announce, elements, lines, select, discovery }
+  pure $ Page { canvas, careButton, announce, elements, lines, select, firstIdle }
 
 measureNode :: DOMRect -> NodeElement -> Effect Measured
 measureNode canvas entry = ado
@@ -335,17 +335,12 @@ scaleNode before after old { node, bounds } = do
 
 createView ::
   Page ->
-  { viewport :: Viewport
-  , reduced :: Boolean
-  , seed :: Seed
-  , previousGraph :: Connections
-  , requestFrame :: Effect Unit
-  } ->
+  { viewport :: Viewport, reduced :: Boolean, seed :: Seed, previousGraph :: Connections } ->
   Maybe Drawing ->
   Effect (Maybe View)
 createView (Page page) settings requested = runMaybeT do
   let
-    { viewport, reduced, seed, previousGraph, requestFrame } = settings
+    { viewport, reduced, seed, previousGraph } = settings
     { canvas, elements, careButton, announce, lines, select } = page
   win <- lift window
   initialScroll <- lift $ Window.scrollY win
@@ -393,16 +388,7 @@ createView (Page page) settings requested = runMaybeT do
   -- Both arrays follow the authored child order, even after a reconnection
   renderLines <- Array.zipWithA (prepareConnection environment endpoints) lines links
   feedback <- lift $ Feedback.create win
-    { connections
-    , elements
-    , connectionElements
-    , seed
-    , reduced
-    , bounds: nodeBounds
-    , viewport
-    , discovery: page.discovery
-    , requestFrame
-    }
+    { connections, elements, connectionElements, seed, reduced, firstIdle: page.firstIdle }
   lift do
     unless (reduced || isJust requested) $ prepareEntrance endpoints connectionElements
     setClass canvas "rearranged" rearranged
