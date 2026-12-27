@@ -23,7 +23,7 @@ import Graph.Connections (Direction(..), availableParents, cycleParent, original
 import Graph.Geometry (Distance(..), Offset, Position(..), distance)
 import Graph.History as History
 import Graph.Layout (Viewport(..))
-import Graph.Model (Node(Art, Care, Play), describe, nodeForKey)
+import Graph.Model (Node(Art, Care, JustDraw, Play), describe, nodeForKey)
 import Graph.Navigation (Arrow(..), FocusMove(..))
 import Graph.Placement (moveBranch, shuffle)
 import Hylograph.Transition.RAF as RAF
@@ -225,17 +225,18 @@ installListeners win canvas bindings = do
             "ArrowLeft", true -> cycle Previous
             "ArrowRight", true -> cycle Next
             _, _ -> pure unit
-    on graph click \event -> do
-      withActive _.dismiss
-      withEventNode event \target node -> do
-        withActive \handlers -> handlers.activate node
-        -- A touch pointer leaves before click, and dragged clicks are suppressed in capture
-        when (isPointerClickImpl event) do
-          tapped <-
-            Element.closest (QuerySelector "main:not(.hover-enabled) :is(.project, .link)") target
-          -- Let the focus scroll settle before starting the one-shot highlight
-          when (isJust tapped) $ void $ RAF.requestAnimationFrame \_ -> withIdleView \view ->
-            view.feedback.tap node
+    on graph click \event -> for_ (targetElement event) \target ->
+      nodeForElement target >>= case _ of
+        Nothing -> withActive _.dismiss
+        Just node -> do
+          withActive \handlers -> handlers.activate node
+          -- A touch pointer leaves before click, and dragged clicks are suppressed in capture
+          when (isPointerClickImpl event) do
+            tapped <-
+              Element.closest (QuerySelector "main:not(.hover-enabled) :is(.project, .link)") target
+            -- Let the focus scroll settle before starting the one-shot highlight
+            when (isJust tapped) $ void $ RAF.requestAnimationFrame \_ -> withIdleView \view ->
+              view.feedback.tap node
     on page (EventType "scroll") \_ -> withActive \handlers ->
       readBrowserSnapshot win >>= handlers.scrolled
     on graph dragstart Event.preventDefault
@@ -466,14 +467,14 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
       view.announce message
       redraw (layout { connections = next, bounds = bounds }) world
     connect world child parent = case reconnect connections { child, parent } of
-      Nothing -> pure false
+      Nothing -> pure Nothing
       Just next -> do
         let
           bounds = moveBranch layout.canvas next child layout.bounds
         change world next bounds (describeMove { child, parent })
-        pure true
+        pure (Just bounds)
     cycle child step = whenFree false \world _ ->
-      maybe (pure false) (connect world child) (cycleParent connections child step)
+      isJust <$> maybe (pure Nothing) (connect world child) (cycleParent connections child step)
     travel direction = whenFree false \world _ -> do
       stack <- Ref.read history
       case History.step direction layout stack of
@@ -485,10 +486,15 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
             History.Redo -> "Redid last change"
           redraw next.value world
           pure true
-    activate node = whenFree unit \world _ -> do
-      when (node == Art) exploration.art
-      when (node == Play) exploration.play
-      when (node == Care) (care world)
+    activate node = whenFree unit \world _ -> exploration.inviting >>= choose world
+      where
+      choose world inviting
+        | inviting && (node == Art || node == Care) =
+          connect world JustDraw Art >>= flip for_ exploration.revealMove
+        | node == Art = exploration.art
+        | node == Play = exploration.play
+        | node == Care = care world
+        | otherwise = exploration.cancel
     care world =
       if view.rearranged
       then do
@@ -519,7 +525,8 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
             else updateDrag now scrollY world active <#> \result ->
               { pose: result.pose, target: result.target }
           joined <- case reason, target of
-            Released, Just choice -> connect (Sim.release target pose) branch.node choice.node
+            Released, Just choice ->
+              isJust <$> connect (Sim.release target pose) branch.node choice.node
             Released, Nothing -> pure false
             Cancelled, _ -> pure false
           unless joined do

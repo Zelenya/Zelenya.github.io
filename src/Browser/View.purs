@@ -76,6 +76,7 @@ type View =
   , moveFocus :: Node -> FocusMove -> Effect Unit
   , revealFocus :: Effect Unit
   , announce :: String -> Effect Unit
+  , invite :: Boolean -> Effect Unit
   , rest :: Effect Unit
   , beginReturn :: Effect Unit
   , celebrateRestore :: Effect Unit
@@ -208,11 +209,8 @@ bindPage canvas = runMaybeT do
     -- Allow arrow focus on static nodes without adding them to the Tab order
     unless (isJust native)
       $ Element.setAttribute "tabindex" (if editable || explorable then "0" else "-1") item
-    when explorable do
-      Element.setAttribute "role" "button" control
-      Element.setAttribute "aria-label"
-        (if node == Art then "Art, trace drawing projects" else "Play, bounce between projects")
-        control
+    when explorable $ Element.setAttribute "role" "button" control
+    when (node == Play) $ Element.setAttribute "aria-label" "Play, bounce between projects" control
     Element.setAttribute "aria-keyshortcuts" shortcuts control
     for_ (parentOf connections node) \parent ->
       Element.setAttribute "aria-description" ("Connected to " <> (describe parent).label <> hint)
@@ -413,8 +411,7 @@ createView (Page page) settings requested = runMaybeT do
       unless (reduced || isJust requested) $ prepareEntrance endpoints connectionElements
       setClass canvas "rearranged" rearranged
       for_ (Array.zipWith positionNode elements nodeBounds) identity
-      Element.setAttribute "aria-label" ("Care — " <> action) careButton
-      Element.setAttribute "title" action careButton
+      invite false
       Element.setAttribute "aria-description" "Control or Command + Z to undo. Add Shift to redo."
         careButton
       Element.removeAttribute "disabled" careButton
@@ -433,6 +430,7 @@ createView (Page page) settings requested = runMaybeT do
       , revealFocus
       , localPoint
       , announce
+      , invite
       , hold: hold feedback
       , release: feedback.clearFeedback *> select Nothing *> clearDrag
       , render: render renderLines
@@ -444,7 +442,18 @@ createView (Page page) settings requested = runMaybeT do
     environment = { viewport, width: area.width, height: area.height, reduced, gutter: area.left }
     { connections, bounds: nodeBounds, originalBounds } = drawing
     rearranged = connections /= original || nodeBounds /= originalBounds
-    action = if rearranged then "Return to original connections" else "Shuffle connections"
+    invite enabled = do
+      setClass canvas "play-ready" enabled
+      Element.setAttribute "aria-label" ("Care — " <> action) careButton
+      Element.setAttribute "title" action careButton
+      for_ (findNode elements Art) \art ->
+        Element.setAttribute "aria-label"
+          (if enabled then "Art, connect Just Draw" else "Art, trace drawing projects") art.item
+      where
+      action
+        | enabled = "Connect Just Draw to Art"
+        | rearranged = "Return to original connections"
+        | otherwise = "Shuffle connections"
     links = edges connections
     connectionElements = Array.zipWith (\{ line } edge -> { line, edge }) lines links
     changedConnections = Array.mapMaybe changedConnection connectionElements

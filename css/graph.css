@@ -473,11 +473,11 @@ main:not(.moving) .label { z-index: 1; }
 .care button:enabled { cursor: pointer; }
 
 /* Keep the heart's hit area and leave ::before free for the ripple */
-.rearranged .care .mark {
+.rearranged:not(.play-ready) .care .mark {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--pink) 50%, transparent);
 }
-.rearranged .care .drawing { visibility: hidden; }
-.rearranged .care .mark::after {
+.rearranged:not(.play-ready) .care .drawing { visibility: hidden; }
+.rearranged:not(.play-ready) .care .mark::after {
   content: "";
   position: absolute;
   inset: 5px;
@@ -493,7 +493,44 @@ main:not(.moving) .label { z-index: 1; }
 /* Art and Play */
 
 .interactive :is(#art, #play) .label { cursor: pointer; }
-.interactive :is(#art, #play) { -webkit-tap-highlight-color: transparent; }
+.interactive :is(#art, #play, #care) { -webkit-tap-highlight-color: transparent; }
+
+/* Only the next action gets the wave */
+.interactive:not(.play-ready, .art-connected) #play .label,
+.play-ready #art .label { color: var(--cream); }
+.play-ready #play .label { color: var(--pink); }
+
+.interactive:not(.play-ready, .art-connected) #play .label,
+.play-ready #art .label,
+.art-connected:not(.art-explored) #art .label {
+  &::before { bottom: -8px; }
+  &::after {
+    content: "";
+    position: absolute;
+    inset: auto 0 -7px;
+    height: 8px;
+    background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 56 8' preserveAspectRatio='none'%3E%3Cpath d='M1 6 Q14 -4 26 6 Q35 -1 43 6 Q50 1 55 6' fill='none' stroke='%23ff89b5' stroke-width='2.1' stroke-linecap='round'/%3E%3C/svg%3E") center/100% 100% no-repeat;
+  }
+}
+.art-connected #art .label::after { opacity: .62; }
+
+/* Keep Care's measured label size while the invitation is visible */
+.play-ready .care .label > span { visibility: hidden; }
+.play-ready .care .label::after {
+  content: "Tap Care";
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  translate: -50% -50%;
+  white-space: nowrap;
+  color: var(--cream);
+  background: var(--navy);
+  padding: 3px;
+  border-radius: 7px;
+  font-weight: 750;
+  letter-spacing: -.035em;
+}
+
 .exploring-art #art.traced .mark, .exploring-play #play.traced .mark { box-shadow: none; }
 :is(.exploring-art, .exploring-play) {
   li:not(.explored-node, :focus-visible, :has(:focus-visible), :hover) { opacity: .54; }
@@ -510,13 +547,13 @@ main:not(.moving) .label { z-index: 1; }
   main.exploring-art:not(.moving) .explored-node:not(.care) .mark {
     animation: marker-bounce 340ms var(--art-arrival, 0ms) ease-in-out;
   }
-  main.exploring-play:not(.moving) .explored-node .mark {
+  main.exploring-play:not(.moving) .play-visit .mark {
     animation: marker-bounce 340ms var(--play-arrival) ease-in-out;
   }
   main.exploring-play:not(.moving) #play .mark {
     animation: marker-bounce 340ms ease-in-out;
   }
-  main.exploring-play:not(.moving):has(.project.explored-node) #play .mark {
+  main.exploring-play:not(.moving) #play.play-visit .mark {
     animation: marker-bounce 340ms ease-in-out, marker-bounce 340ms var(--play-arrival) ease-in-out;
   }
   /* A single round dash travels the normalized path for each hop */

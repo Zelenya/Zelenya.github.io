@@ -18,6 +18,7 @@ import Effect.Timer as Timer
 import Effect.Uncurried (EffectFn2, runEffectFn2)
 import Exploration.Art as Art
 import Exploration.Play as Play
+import Graph.Connections (availableParents, parentOf)
 import Graph.Geometry (Distance(..), Position(..))
 import Graph.Layout (Measured)
 import Graph.Model (Node(..), describe, findNode)
@@ -31,7 +32,15 @@ import Web.HTML.Window as Window
 
 foreign import scrollByImpl :: EffectFn2 Number String Unit
 
-type Controls = { art :: Effect Unit, play :: Effect Unit, cancel :: Effect Unit }
+type Controls =
+  { art :: Effect Unit
+  , play :: Effect Unit
+  , inviting :: Effect Boolean
+  , revealMove :: Array Measured -> Effect Unit
+  , cancel :: Effect Unit
+  }
+
+data Active = Idle | Inviting (Effect Unit) | Playing Timer.TimeoutId (Effect Unit)
 
 -- Keep the branch in view with 12px of space, centering it if it cannot fit
 scrollOffset :: { top :: Number, height :: Number } -> Array Measured -> Distance
@@ -51,15 +60,24 @@ create :: View -> Effect Controls
 create view = do
   win <- window
   document <- HTMLDocument.toDocument <$> Window.document win
-  active <- Ref.new Nothing
+  active <- Ref.new Idle
+  setClass canvas "art-connected" joined
+  unless joined $ setClass canvas "art-explored" false
   let
     session = { win, document, active }
   art <- prepare session artBranch
   play <- prepare session playBranch
-  pure { art, play, cancel: cancel active }
+  pure
+    { art
+    , play
+    , inviting: isInvitation <$> Ref.read active
+    , revealMove: revealMove win
+    , cancel: cancel active
+    }
   where
   { canvas, svg, drawing: { connections, bounds } } = view
   reduced = view.environment.reduced
+  joined = parentOf connections JustDraw == Just Art
 
   artBranch =
     { root: Art
@@ -78,10 +96,19 @@ create view = do
     , duration: 1450
     }
 
-  cancel active = Ref.read active >>= flip for_ \{ timer, clear } -> do
-    Timer.clearTimeout timer
-    clear
-    Ref.write Nothing active
+  isInvitation = case _ of
+    Idle -> false
+    Inviting _ -> true
+    Playing _ _ -> false
+
+  cancel active = do
+    Ref.read active >>= case _ of
+      Idle -> pure unit
+      Inviting clear -> clear
+      Playing timer clear -> Timer.clearTimeout timer *> clear
+    Ref.write Idle active
+
+  revealMove win moved = frame win (Array.mapMaybe (findNode moved) [ Care, Art, JustDraw ])
 
   frame win group = do
     area <- Element.getBoundingClientRect canvas
@@ -94,13 +121,21 @@ create view = do
     start <$> for strokes (preparePath document branch)
     where
     { key, label } = describe root
+    inviting = root == Play && Array.elem Art (availableParents connections JustDraw)
     targets = Array.filter (\node -> node /= root && node /= Care) (map _.to steps)
-    members = [ root, Care ] <> targets
+    members
+      | inviting = Array.nubEq ([ Play, Care, Art, JustDraw ] <> targets)
+      | otherwise = [ root, Care ] <> targets
     group = Array.mapMaybe (findNode bounds) members
     items = Array.mapMaybe view.itemFor members
     lines = Array.mapMaybe view.lineFor members
+    -- The invitation can highlight Just Draw even after it has left Play
+    visits = if root == Play then Array.mapMaybe (view.itemFor <<< _.to) steps else []
     labels = intercalate ", " (map (_.label <<< describe) targets)
-    message = if Array.null targets then label else caption <> labels
+    message
+      | inviting = "Activate Art or Care to connect Just Draw to Art."
+      | Array.null targets = label
+      | otherwise = caption <> labels
     strokes = if reduced then [] else Array.mapMaybe stroke steps
     stroke step = ado
       from <- findNode bounds step.from
@@ -109,18 +144,26 @@ create view = do
 
     start paths = do
       cancel active
+      when (root == Art && joined) $ setClass canvas "art-explored" true
       frame win group
       highlight paths true
       view.announce message
-      -- Paths wait for moving nodes to settle before the first frame
-      moving <- Element.matches (QuerySelector ".moving") canvas
-      timer <- Timer.setTimeout (if moving then 2600 else duration) (cancel active)
-      Ref.write (Just { timer, clear: highlight paths false }) active
+      let
+        clear = highlight paths false
+      if inviting
+      then Ref.write (Inviting clear) active
+      else do
+        -- Paths wait for moving nodes to settle before the first frame
+        moving <- Element.matches (QuerySelector ".moving") canvas
+        timer <- Timer.setTimeout (if moving then 2600 else duration) (cancel active)
+        Ref.write (Playing timer clear) active
 
     highlight paths enabled = do
+      when inviting $ view.invite enabled
       setClass canvas ("exploring-" <> key) enabled
       for_ items \item -> setClass item "explored-node" enabled
       for_ lines \line -> setClass line "explored-edge" enabled
+      for_ visits \item -> setClass item "play-visit" enabled
       for_ paths \path ->
         (if enabled then DOM.appendChild else DOM.removeChild) path (Element.toNode svg)
 
