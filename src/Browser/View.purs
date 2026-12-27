@@ -188,7 +188,7 @@ bindPage canvas = runMaybeT do
       configure connections = do
         let
           editable = not (Array.null (Connections.availableParents connections node))
-          name = maybe "" (_.label <<< describe) (parentOf connections node)
+          hint = if editable then ". Shift and left or right arrow to reconnect." else ""
           navigation = "ArrowLeft ArrowRight ArrowUp ArrowDown Home"
           shortcuts =
             if editable then navigation <> " Shift+ArrowLeft Shift+ArrowRight" else navigation
@@ -196,10 +196,9 @@ bindPage canvas = runMaybeT do
         unless (isJust native)
           $ Element.setAttribute "tabindex" (if editable then "0" else "-1") item
         Element.setAttribute "aria-keyshortcuts" shortcuts control
-        if editable
-        then Element.setAttribute "aria-description"
-          ("Connected to " <> name <> ". Shift and left or right arrow to reconnect.") control
-        else Element.removeAttribute "aria-description" control
+        for_ (parentOf connections node) \parent ->
+          Element.setAttribute "aria-description"
+            ("Connected to " <> (describe parent).label <> hint) control
     pure { node, item, marker, label, focus, configure, drawn }
   lines <- for (edges original) \{ child } -> do
     line <- find svg ("line[data-child=\"" <> (describe child).key <> "\"]")
@@ -410,6 +409,8 @@ createView (Page page) settings requested = runMaybeT do
     for_ (Array.zipWith positionNode elements nodeBounds) identity
     Element.setAttribute "aria-label" ("Care — " <> action) careButton
     Element.setAttribute "title" action careButton
+    Element.setAttribute "aria-description" "Control or Command + Z to undo. Add Shift to redo."
+      careButton
     Element.removeAttribute "disabled" careButton
     for_ elements \entry -> entry.configure connections
   let

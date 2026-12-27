@@ -25,9 +25,8 @@ module Graph.Geometry
   )
   where
 
-import Prelude
-
-import Data.Number (abs, cos, sin, sqrt)
+import Data.Number (abs, cos, max, min, sin, sqrt)
+import Prelude hiding (max, min)
 
 newtype Position = Position { x :: Number, y :: Number }
   derive (Eq)

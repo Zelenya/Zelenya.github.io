@@ -23,6 +23,17 @@ export function afterAnimationsImpl(canvas, done) {
 }
 
 export function observeLayoutImpl(canvas, measure) {
+  // Once links are visible, only switch layouts at the reader's request
+  const root = rootClassesImpl()
+  if (!root.contains('starting')) {
+    const care = canvas.querySelector('#care button')
+    care.disabled = false
+    care.addEventListener('click', () => {
+      root.add('starting')
+      observeLayoutImpl(canvas, measure)
+    }, { once: true })
+    return
+  }
   const mobile = matchMedia('(width <= 820px)')
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   const update = () => measure({ mobile: mobile.matches, reduced: reduced.matches })

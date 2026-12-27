@@ -25,9 +25,9 @@ import Random.LCG (Seed)
 import Web.DOM.DOMTokenList as Token
 import Web.DOM.Element (Element)
 import Web.DOM.Element as Element
-import Web.HTML.HTMLDocument as Document
-import Web.HTML.HTMLDocument.VisibilityState (VisibilityState(..))
 import Web.HTML.Window as Window
+
+foreign import isHiddenImpl :: Effect Boolean
 
 setClass :: Element -> String -> Boolean -> Effect Unit
 setClass element name enabled = do
@@ -91,8 +91,6 @@ create win config = do
   let
     { connections, elements, connectionElements, seed, reduced } = config
     { bounds, viewport, discovery, requestFrame } = config
-  doc <- Window.document win
-  let
     nextDelay initial = do
       progress <- Ref.read discovery
       pure case progress of
@@ -135,8 +133,8 @@ create win config = do
       timer <- Timer.setTimeout (Int.round delay) action
       Ref.write (Timer.clearTimeout timer *> onCancel) clearCurrent
     schedulePulse delay = unless reduced do
-      visible <- Document.visibilityState doc
-      when (visible == Visible) $ schedule delay pulseNextProject (pure unit)
+      hidden <- isHiddenImpl
+      unless hidden $ schedule delay pulseNextProject (pure unit)
     startTug node = do
       now <- RAF.performanceNow
       let

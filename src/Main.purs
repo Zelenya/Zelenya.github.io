@@ -13,9 +13,12 @@ import Hylograph.HATS.InterpreterTick (rerender)
 import Physics.Spacing (labelPadding)
 
 main :: Effect Unit
-main = void $ rerender "main" $ siblings
+main = void $ rerender "#graph" $ siblings
   [ elem SVG [ F.attr "aria-hidden" "true" ] (map renderConnection (edges original))
-  , elem Ul [ F.attr "style" ("--care-inset: " <> show (freshLabelGap + labelPadding) <> "px") ]
+  , elem Ul
+      [ F.attr "role" "list"
+      , F.attr "style" ("--care-inset: " <> show (freshLabelGap + labelPadding) <> "px")
+      ]
       (map renderNode nodes)
   , elem Div [ F.class_ "announcement", F.attr "role" "status" ] []
   ]
@@ -32,23 +35,22 @@ renderNode node = do
       [ elem Span [ F.class_ "mark", F.attr "aria-hidden" "true" ] []
       , elem Span [ F.class_ "label" ] ([ label ] <> caption)
       ]
-    item kind = elem Li [ F.attr "id" info.key, F.class_ kind ]
+    relationship = case info.mainParent of
+      Just parent -> [ F.attr "aria-description" ("Connected to " <> (describe parent).label) ]
+      Nothing -> []
+    item kind attrs = elem Li ([ F.attr "id" info.key, F.class_ kind ] <> attrs)
     linked kind url = do
       let
         target = if node == Email then [] else [ F.attr "target" "_blank", F.attr "rel" "noopener" ]
-      item kind [ elem Anchor ([ F.attr "href" url ] <> target) (content []) ]
+      item kind [] [ elem Anchor ([ F.attr "href" url ] <> target <> relationship) (content []) ]
   case info.kind of
-    CareRoot -> item "care"
-      [ elem Button
-          [ F.attr "type" "button"
-          , F.attr "aria-label" "Care — Shuffle connections"
-          , F.attr "disabled" ""
-          ]
-          (content [])
-      ]
-    Contact -> item "contact" (content [])
-    Concept -> item (if info.mainParent == Just Care then "major" else "") (content [])
+    CareRoot ->
+      item "care" [] [ elem Button [ F.attr "type" "button", F.attr "disabled" "" ] (content []) ]
+    Contact -> item "contact" [ F.attr "aria-label" info.label ] (content [])
+    Concept -> item (if info.mainParent == Just Care then "major" else "")
+      ([ F.attr "aria-label" info.label ] <> relationship) (content [])
     Project ComingSoon ->
-      item "project soon" (content [ elem Small [ F.attr "textContent" "Coming soon" ] [] ])
+      item "project soon" ([ F.attr "aria-label" (info.label <> ", coming soon") ] <> relationship)
+        (content [ elem Small [ F.attr "textContent" "Coming soon" ] [] ])
     Project (Published url) -> linked "project" url
     Link url -> linked "link" url

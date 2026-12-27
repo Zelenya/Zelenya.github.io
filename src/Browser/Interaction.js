@@ -31,6 +31,7 @@ export function observeSwipeImpl(canvas, swipe) {
     if (moves.every(Boolean)) swipe(...moves)
   }, passive)
   canvas.addEventListener('touchcancel', clear, passive)
+  document.addEventListener('visibilitychange', clear)
   window.addEventListener('blur', clear)
   window.addEventListener('resize', clear)
   window.visualViewport?.addEventListener('resize', clear)

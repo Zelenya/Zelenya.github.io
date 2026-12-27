@@ -21,10 +21,11 @@
   --lean-transition: translate 110ms ease-out;
 }
 
+html, body { overflow-x: clip; }
+
 body {
   margin: 0;
   min-height: 100svh;
-  overflow-x: clip;
   display: grid;
   place-items: center;
   background: var(--navy);
@@ -263,7 +264,7 @@ small {
 
 li[tabindex], a, .care button { scroll-margin-block: 68px; }
 
-.announcement {
+.visually-hidden, .announcement {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -281,11 +282,11 @@ li[tabindex], a, .care button { scroll-margin-block: 68px; }
   }
 }
 
-li:focus-visible, a:focus-visible, .care button:focus-visible {
+.interactive :is(li, a, .care button):focus-visible {
   outline: none;
 }
 
-li:is(:focus-visible, :has(:focus-visible))::after {
+.interactive li:is(:focus-visible, :has(:focus-visible))::after {
   content: "";
   position: absolute;
   translate: -50% -50%;
@@ -297,7 +298,7 @@ li:is(:focus-visible, :has(:focus-visible))::after {
   pointer-events: none;
 }
 
-.care:has(:focus-visible)::after {
+.interactive .care:has(:focus-visible)::after {
   width: calc(var(--diameter) + 16px);
 }
 
@@ -552,18 +553,48 @@ main:not(.moving) .label { z-index: 1; }
   }
 }
 
+@media (forced-colors: active) {
+  line { stroke: CanvasText; }
+  line.traced, .moving line:is(.joined, .joining) { stroke: Highlight; }
+  .mark { background: CanvasText; }
+  .project a .mark { background: LinkText; }
+  .link .mark, .soon .mark { background: Canvas; border-color: LinkText; }
+  .care .mark::before { background: Canvas; }
+  .rearranged .care .mark::before { background: ButtonText; }
+  .interactive li:is(:focus-visible, :has(:focus-visible))::after { border-color: Highlight; }
+}
+
 /* Fallback layout */
 
-:root:not(.starting) main:not(.interactive) :is(svg, .mark),
-:root:not(.starting) main:not(.interactive) li::before { display: none; }
-:root:not(.starting) main:not(.interactive) ul {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 2em;
-  padding: 3em;
+:root:not(.starting) main:not(.interactive) {
+  height: auto;
+  align-self: start;
+
+  :is(svg, .mark), li::before { display: none; }
+  ul {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 1.5em 2em;
+    padding: min(3em, 8vw);
+  }
+  :is(li, a, button, .label) {
+    position: static;
+    translate: none;
+  }
+  :is(a, button) {
+    display: inline-block;
+    min-inline-size: 24px;
+    padding-block: .35em;
+  }
+  :is(a, button:enabled) {
+    text-decoration: underline;
+    text-underline-offset: .15em;
+  }
+  :focus-visible { outline: 2px solid; outline-offset: 4px; }
+  button .label > span { display: inline; }
+  button::after { content: " · Show graph"; }
+  button:disabled::after { visibility: hidden; }
 }
-:root:not(.starting) main:not(.interactive) :is(li, a, button, .label) {
-  position: static;
-  translate: none;
-}
+
+.system-font main:not(.interactive) { font-family: sans-serif; }

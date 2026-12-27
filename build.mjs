@@ -1,7 +1,11 @@
-import { cpSync, mkdirSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { build } from 'esbuild'
 import { parseHTML } from 'linkedom'
 import { main } from './output/Main/index.js'
+
+const title = 'Jay · Projects, interests, and skills'
+const description = 'Explore Jay’s projects in functional programming, design, drawing, and gardening: from Impure Pics and the FP ABC Book to Stilt House and Job Hunter Simulator.'
+const home = 'https://zelenya.com/'
 
 const minify = !process.argv.includes('--dev')
 // Inline the Care font so its first paint uses the final glyphs
@@ -9,6 +13,7 @@ const styles = await build({
   entryPoints: ['css/graph.css'],
   bundle: true,
   write: false,
+  supported: { nesting: false },
   loader: { '.woff2': 'dataurl' },
   external: ['fonts/outfit.woff2'],
   minify
@@ -20,27 +25,48 @@ const { window } = parseHTML(`<!doctype html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Jay · Projects and interests</title>
+  <title>${title}</title>
+  <meta name="description" content="${description}">
+  <link rel="canonical" href="${home}">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="${home}">
+  <meta property="og:title" content="${title}">
+  <meta property="og:description" content="${description}">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="${title}">
+  <meta name="twitter:description" content="${description}">
   <link rel="icon" href="img/refresh.png">
   <script>
     const root = document.documentElement.classList
     root.add('starting', 'introducing')
     // WebKit can freeze the fade while the main font loads
     setTimeout(() => root.remove('introducing'), 120)
-    // Links must stay accessible if the bundle fails to load
-    setTimeout(() => root.remove('starting'), 2000)
+    function showLinks() {
+      if (!root.contains('starting')) return
+      root.remove('starting')
+      if ([...document.fonts].some(font => font.status !== 'loaded')) root.add('system-font')
+    }
+    function awaitGraph() {
+      if (document.hidden) document.addEventListener('visibilitychange', awaitGraph, { once: true })
+      else setTimeout(showLinks, 2000)
+    }
+    awaitGraph()
   </script>
+  <script defer src="graph.js" onerror="showLinks()"></script>
   <style>${styles.outputFiles[0].text}</style>
-  <script defer src="graph.js"></script>
 </head>
 <body>
-  <main aria-label="Jay’s interests, projects and contact links"></main>
+  <main aria-labelledby="title">
+    <h1 id="title" class="visually-hidden">${title}</h1>
+    <div id="graph"></div>
+  </main>
 </body>
 </html>`)
 globalThis.window = window
 main()
 
-mkdirSync('dist', { recursive: true })
+rmSync('dist', { recursive: true, force: true })
+mkdirSync('dist')
 for (const entry of ['CNAME', 'favicon.ico', 'css', 'img', 'fonts', 'js', 'legacy.html']) {
   cpSync(entry, `dist/${entry}`, { recursive: true })
 }
@@ -50,5 +76,16 @@ await build({
   minify,
   outfile: 'dist/graph.js'
 })
-cpSync('.spago/p/hylograph-forces-0.2.0/LICENSE', 'dist/hylograph-forces-LICENSE.txt')
+const { packages } = JSON.parse(readFileSync('spago.lock', 'utf8'))
+const notices = Object.entries(packages).flatMap(([name, { version }]) => {
+  const pkg = name + '-' + version
+  const dir = '.spago/p/' + pkg
+  if (name === 'hylograph-forces') {
+    cpSync(dir + '/LICENSE', 'dist/hylograph-forces-LICENSE.txt')
+    return []
+  }
+  return readdirSync(dir).filter(file => file.startsWith('LICENSE')).sort().map(file =>
+    pkg + '/' + file + '\n' + readFileSync(dir + '/' + file, 'utf8'))
+})
+writeFileSync('dist/licenses.txt', notices.join('\n\n'))
 writeFileSync('dist/index.html', window.document.toString() + '\n')

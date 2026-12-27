@@ -206,8 +206,12 @@ installListeners win canvas bindings = do
     withActive _.clearPreviousPointer
     setClass canvas "hover-enabled" false
     withIdleView _.restoreFeedback
-  for_ [ focusin, focusout ] \kind -> on graph kind \_ -> withIdleView _.restoreFeedback
-  on (Document.toEventTarget doc) (EventType "visibilitychange") \_ ->
+  on graph focusin \_ -> do
+    withIdleView _.restoreFeedback
+    withActive _.view.revealFocus
+  on graph focusout \_ -> withIdleView _.restoreFeedback
+  on (Document.toEventTarget doc) (EventType "visibilitychange") \_ -> do
+    cancelInteraction Nothing
     withIdleView _.restoreFeedback
   onPointer page PointerEvents.pointerup \handlers e position snapshot -> do
     handlers.move e position snapshot
