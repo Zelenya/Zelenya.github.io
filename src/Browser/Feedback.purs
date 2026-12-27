@@ -1,4 +1,4 @@
-module Browser.Feedback (Feedback, create, setClass) where
+module Browser.Feedback (Feedback, Discovery(..), create, setClass) where
 
 import Prelude
 
@@ -13,8 +13,14 @@ import Data.Time.Duration (Milliseconds(..))
 import Effect (Effect)
 import Effect.Ref as Ref
 import Effect.Timer as Timer
-import Graph.Connections (Connections, belongsToBranch, lineage, seededOrder)
+import Graph.Connections (Connections, belongsToBranch, lineage, parentOf, seededOrder)
+import Graph.Geometry (Distance(..), addOffsets, distance, limit, offsetFrom, scale)
+import Graph.Layout (Measured, Viewport(..))
 import Graph.Model (Connection, Kind(..), Node(..), describe, findNode)
+import Hylograph.Transition.RAF as RAF
+import Hylograph.Transition.Tick (easeInOutSin, easeOutBack)
+import Physics.Motion (motionSettings, parentInfluence)
+import Physics.Spacing (Located, Placement)
 import Random.LCG (Seed)
 import Web.DOM.DOMTokenList as Token
 import Web.DOM.Element (Element)
@@ -28,10 +34,43 @@ setClass element name enabled = do
   classes <- Element.classList element
   void $ Token.toggleForce classes name enabled
 
+data Discovery = Exploring | Dragged | Reconnected
+  derive (Eq, Ord)
+
+-- Stretch the actual connection without feeding the hint back into the simulation
+tug :: Viewport -> Measured -> Measured -> Milliseconds -> Located -> Placement
+tug viewport parent project = do
+  let
+    axis = offsetFrom parent.bounds.marker project.bounds.marker
+    reach = case viewport of
+      Desktop -> Pixels 9.0
+      Mobile -> Pixels 7.0
+    pull = limit reach (scale 0.12 axis)
+    response = parentInfluence (motionSettings viewport) (distance pull)
+    stretch t
+      | t <= 0.0 || t >= 1250.0 = 0.0
+      | t < 670.0 = easeInOutSin (t / 670.0)
+      | otherwise = 1.0 - easeOutBack ((t - 670.0) / 580.0)
+    shift gain pose = do
+      let
+        offset = scale gain pull
+      pose
+        { nodeOffset = addOffsets pose.nodeOffset offset
+        , labelOffset = addOffsets pose.labelOffset (scale (-0.7) offset)
+        }
+  \(Milliseconds age) { node, pose } ->
+    if node == project.node
+    then shift (stretch age) pose
+    else if node == parent.node && node /= Care
+    then shift (response * stretch (age - 125.0)) pose
+    else pose
+
 type Feedback =
   { highlightPath :: Maybe Node -> Effect Unit
   , highlightBranch :: Node -> Effect Unit
   , clearFeedback :: Effect Unit
+  , reconnected :: Effect Unit
+  , tugAt :: Milliseconds -> Effect (Maybe (Located -> Placement))
   }
 
 create ::
@@ -40,16 +79,27 @@ create ::
   { connections :: Connections
   , elements :: Array { node :: Node, item :: Element, marker :: Element | item }
   , connectionElements :: Array { line :: Element, edge :: Connection }
+  , bounds :: Array Measured
+  , viewport :: Viewport
+  , discovery :: Ref.Ref Discovery
+  , requestFrame :: Effect Unit
   , seed :: Seed
   , reduced :: Boolean
   } ->
   Effect Feedback
-create win { connections, elements, connectionElements, seed, reduced } = do
+create win config = do
+  let
+    { connections, elements, connectionElements, seed, reduced } = config
+    { bounds, viewport, discovery, requestFrame } = config
   doc <- Window.document win
   let
-    initialDelay = Milliseconds 2600.0
+    nextDelay initial = do
+      progress <- Ref.read discovery
+      pure case progress of
+        Exploring -> Milliseconds $ if initial then 1800.0 else 2500.0
+        Dragged -> Milliseconds 4000.0
+        Reconnected -> Milliseconds 7000.0
     pulseDuration = Milliseconds 2100.0
-    betweenPulses = Milliseconds 4400.0
     retryDelay = Milliseconds 6000.0
     viewportMargin = 12.0
     isProject { node } = case (describe node).kind of
@@ -74,8 +124,10 @@ create win { connections, elements, connectionElements, seed, reduced } = do
   -- A new gesture cancels the previous timer and clears its highlights
   clearCurrent <- Ref.new (pure unit)
   projectQueue <- Ref.new projects
+  activeTug <- Ref.new Nothing
   let
     clearFeedback = do
+      Ref.write Nothing activeTug
       cancel <- Ref.read clearCurrent
       cancel
       Ref.write (pure unit) clearCurrent
@@ -85,6 +137,21 @@ create win { connections, elements, connectionElements, seed, reduced } = do
     schedulePulse delay = unless reduced do
       visible <- Document.visibilityState doc
       when (visible == Visible) $ schedule delay pulseNextProject (pure unit)
+    startTug node = do
+      now <- RAF.performanceNow
+      let
+        movement = do
+          parent <- parentOf connections node >>= findNode bounds
+          project <- findNode bounds node
+          pure { start: Milliseconds now, draw: tug viewport parent project }
+      Ref.write movement activeTug
+      requestFrame
+    tugAt (Milliseconds now) = do
+      movement <- Ref.read activeTug
+      pure do
+        { start: Milliseconds start, draw } <- movement
+        guard (now - start < 1400.0)
+        pure (draw (Milliseconds (now - start)))
     pulseNextProject = do
       height <- Int.toNumber <$> Window.innerHeight win
       order <- Ref.read projectQueue
@@ -98,18 +165,21 @@ create win { connections, elements, connectionElements, seed, reduced } = do
         Just entry -> do
           Ref.write (moveToEnd entry order) projectQueue
           pulse entry.node true
-          schedule pulseDuration (clearFeedback *> schedulePulse betweenPulses)
+          startTug entry.node
+          schedule pulseDuration (clearFeedback *> (nextDelay false >>= schedulePulse))
             (pulse entry.node false)
     activate toggle = do
       clearFeedback
       toggle true
       Ref.write (toggle false) clearCurrent
     highlightPath = case _ of
-      Nothing -> clearFeedback *> schedulePulse initialDelay
+      Nothing -> clearFeedback *> (nextDelay true >>= schedulePulse)
       Just node -> activate (highlight node)
+    reconnected = Ref.write Reconnected discovery
     highlightBranch node = do
+      Ref.modify_ (max Dragged) discovery
       let
         branchConnections =
           Array.filter (belongsToBranch connections node <<< _.edge.child) connectionElements
       activate \enabled -> for_ branchConnections \{ line } -> setClass line "carried" enabled
-  pure { clearFeedback, highlightPath, highlightBranch }
+  pure { clearFeedback, highlightPath, highlightBranch, reconnected, tugAt }

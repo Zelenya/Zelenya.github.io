@@ -64,6 +64,7 @@ type Handlers =
   { view :: View.View
   , down :: Node -> Press -> Effect Boolean
   , hover :: Position -> BrowserSnapshot -> Effect Unit
+  , requestFrame :: Effect Unit
   , whenIdle :: (View.View -> Effect Unit) -> Effect Unit
   , clearPreviousPointer :: Effect Unit
   , move :: Pointer.PointerId -> Position -> BrowserSnapshot -> Effect Unit
@@ -143,7 +144,9 @@ installListeners win canvas bindings = do
         requested = (_.drawing <$> update) <|> (_.view.drawing <$> prior)
         previousGraph = maybe original _.view.drawing.connections prior
       initialScroll <- Pixels <$> Window.scrollY win
-      measured <- View.createView bindings { viewport, reduced, seed, previousGraph } requested
+      measured <- View.createView bindings
+        { viewport, reduced, seed, previousGraph, requestFrame: withActive _.requestFrame }
+        requested
       handlers <- for measured \view -> createHandlers
         { window: win, suppressClick, history, redraw, previous, initialScroll, view }
       Ref.write handlers activeHandlers
@@ -331,11 +334,13 @@ createHandlers config = do
     tickHover phase world now = do
       let
         next = Sim.tickHover world now
-      if Sim.rippling next
-      then render phase next *> requestFrame
-      else do
-        Ref.write { phase, world: next } state
-        view.rest
+      tug <- view.feedback.tugAt now
+      Ref.write { phase, world: next } state
+      if Sim.rippling next || isJust tug
+      then do
+        view.render Nothing (map (fromMaybe _.pose tug) (Sim.placements next))
+        requestFrame
+      else view.rest
     tick snapshot = do
       { phase, world } <- Ref.read state
       case phase of
@@ -460,6 +465,7 @@ createHandlers config = do
       Just next -> do
         let
           bounds = moveBranch layout.canvas next child layout.bounds
+        view.feedback.reconnected
         change world next bounds (describeMove { child, parent })
         pure true
     worldForReconnection = do
@@ -497,7 +503,9 @@ createHandlers config = do
           pure true
     care = worldForReconnection >>= flip for_ \world ->
       if view.rearranged
-      then change world original originalBounds "Original connections restored"
+      then do
+        change world original originalBounds "Original connections restored"
+        view.celebrateRestore
       else do
         seed <- randomSeed
         let
@@ -596,6 +604,7 @@ createHandlers config = do
     { view
     , down
     , hover
+    , requestFrame
     , whenIdle
     , clearPreviousPointer
     , move

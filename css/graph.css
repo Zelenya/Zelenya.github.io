@@ -12,6 +12,7 @@
   --cream: #ffeba9;
   --lilac: #dfdafa;
   --connection: #fff0be;
+  --lean-transition: translate 110ms ease-out;
 }
 
 body {
@@ -317,7 +318,9 @@ line.traced {
 
 @media (prefers-reduced-motion: no-preference) {
   main:not(.moving) line { transition: opacity 180ms, stroke 180ms, stroke-width 180ms; }
-  .mark { transition: transform 230ms cubic-bezier(.2,.9,.35,1.5), background-color 180ms; }
+  .mark {
+    transition: transform 230ms cubic-bezier(.2,.9,.35,1.5), background-color 180ms, var(--lean-transition);
+  }
   .traced .mark { transform: scale(1.12); }
   .project.traced .mark { transform: rotate(14deg) scale(1.09); }
 }
@@ -362,7 +365,11 @@ main:not(.moving) .label { z-index: 1; }
 
 @media (prefers-reduced-motion: no-preference) {
   .moving .label { transition: opacity 95ms ease-out; }
-  .moving .mark { transition: opacity 95ms ease-out, transform 290ms cubic-bezier(.2,.95,.3,1.55); }
+  .moving .mark {
+    transition: opacity 95ms ease-out, transform 290ms cubic-bezier(.2,.95,.3,1.55), var(--lean-transition);
+  }
+  li::before { transition: var(--lean-transition); }
+  .moving .destination .mark, .moving .destination::before { translate: var(--lean, -50% -50%); }
   .moving line { transition: stroke-opacity 95ms ease-out; }
   .moving .crowded :is(.mark, .label), .moving line.crowded { transition-delay: 100ms; }
   .interactive:not(.moving) li:active .mark { transform: scale(.84); }
@@ -429,16 +436,24 @@ main:not(.moving) .label { z-index: 1; }
 .rearranged .care .mark { background: var(--navy); border: 1.5px solid var(--pink); }
 .rearranged .care .mark::before { background: var(--pink); }
 
+@media (prefers-reduced-motion: no-preference) {
+  .restored .care .mark { animation: heartbeat 720ms ease-in-out; }
+}
+
 /* Ambient motion */
 
 @media (prefers-reduced-motion: no-preference) {
-  .care.pulse .mark::before { animation: heartbeat 850ms ease-in-out; }
+  .care.pulse .mark::before { animation: breathe 850ms ease-in-out; }
   line.pulse { animation: glint 1250ms 370ms ease-in-out; }
   .project.pulse .mark { animation: nod 1100ms 700ms ease-in-out; }
   .interactive .contact .mark {
     animation: greeting 680ms 340ms ease-in-out;
     animation-composition: add;
   }
+}
+
+@keyframes breathe {
+  50% { scale: 1.12; }
 }
 
 @keyframes heartbeat {
@@ -452,7 +467,7 @@ main:not(.moving) .label { z-index: 1; }
 }
 
 @keyframes nod {
-  40% { transform: translateY(-3px) rotate(17deg) scale(1.1); }
+  40% { transform: rotate(17deg) scale(1.1); }
   72% { transform: rotate(-4deg); }
 }
 

@@ -24,6 +24,7 @@ import Graph.Model (findNode, Connection, Node(..), describe, nodeForKey, nodes)
 import Graph.Navigation (FocusMove(..), nearest)
 import Graph.Placement (LayoutMode(..))
 import Physics.Composition (arrange)
+import Physics.Magnet as Magnet
 import Physics.Simulation (Environment)
 import Physics.Spacing
   ( Placement
@@ -61,6 +62,7 @@ type View =
   , announce :: String -> Effect Unit
   , rest :: Effect Unit
   , beginReturn :: Effect Unit
+  , celebrateRestore :: Effect Unit
   , hold :: Node -> Array Node -> Effect Unit
   , render :: Maybe Connection -> Array Placement -> Effect Unit
   , release :: Effect Unit
@@ -158,6 +160,7 @@ newtype Page =
     , elements :: Array NodeElement
     , lines :: Array LineElement
     , destination :: Ref.Ref (Maybe Node)
+    , discovery :: Ref.Ref Feedback.Discovery
     }
 
 -- An edit changes a line's source, never its child or the DOM element representing it
@@ -178,7 +181,8 @@ bindPage canvas = runMaybeT do
     drawn <- lift $ Ref.new Nothing
     pure { line, drawn }
   destination <- lift $ Ref.new Nothing
-  pure $ Page { canvas, careButton, status, elements, lines, destination }
+  discovery <- lift $ Ref.new Feedback.Exploring
+  pure $ Page { canvas, careButton, status, elements, lines, destination, discovery }
 
 measureNode :: DOMRect -> NodeElement -> Effect Measured
 measureNode canvas entry = ado
@@ -189,15 +193,24 @@ measureNode canvas entry = ado
 controlFor :: NodeElement -> Element
 controlFor entry = fromMaybe entry.item entry.native
 
-type Endpoint = { node :: Node, marker :: Position, drawn :: Ref.Ref Placement }
+type Endpoint = { node :: Node, marker :: Position, item :: Element, drawn :: Ref.Ref Placement }
+
+-- Let the marker meet the dragged node without shifting its label or the hit test
+leanToward :: Element -> Position -> Position -> Effect Unit
+leanToward item marker held = do
+  let
+    goal = Magnet.attract { marker, target: held }
+    Offset pull = Geometry.scale 0.55 (offsetFrom marker goal)
+    axis n = "calc(-50% + " <> show n <> "px)"
+  runEffectFn3 setStylePropertyImpl item "--lean" (axis pull.x <> " " <> axis pull.y)
 
 prepareConnection ::
-  Viewport ->
+  Environment ->
   Array Endpoint ->
   LineElement ->
   Connection ->
   MaybeT Effect (Maybe Connection -> Effect Unit)
-prepareConnection viewport endpoints { line, drawn } { child, parent } = do
+prepareConnection { viewport, reduced } endpoints { line, drawn } { child, parent } = do
   source <- MaybeT $ pure $ findNode endpoints parent
   target <- MaybeT $ pure $ findNode endpoints child
   let
@@ -218,6 +231,7 @@ prepareConnection viewport endpoints { line, drawn } { child, parent } = do
         factor = stretchOpacity (distance (offsetFrom start end))
         visibility = connectionVisibility from.visibility to.visibility
         selected = isJust joining
+      when (selected && not reduced && origin.node /= Care) $ leanToward origin.item start end
       when (maybe true (\old -> old.selected /= selected) previous)
         $ setClass line "joining" selected
       when (maybe true (\old -> old.start /= start) previous) do
@@ -266,14 +280,21 @@ scaleNode before after old { node, bounds } = do
 
 createView ::
   Page ->
-  { viewport :: Viewport, reduced :: Boolean, seed :: Seed, previousGraph :: Connections } ->
+  { viewport :: Viewport
+  , reduced :: Boolean
+  , seed :: Seed
+  , previousGraph :: Connections
+  , requestFrame :: Effect Unit
+  } ->
   Maybe Drawing ->
   Effect (Maybe View)
-createView (Page page) { viewport, reduced, seed, previousGraph } requested = runMaybeT do
+createView (Page page) settings requested = runMaybeT do
   let
+    { viewport, reduced, seed, previousGraph, requestFrame } = settings
     { canvas, elements, careButton, status, lines, destination } = page
   win <- lift window
   lift $ setClass canvas "interactive" true
+  lift $ setClass canvas "restored" false
   area@{ width, height } <- lift $ Element.getBoundingClientRect canvas
   let
     size = { viewport, width, height }
@@ -311,12 +332,21 @@ createView (Page page) { viewport, reduced, seed, previousGraph } requested = ru
     changedConnection { edge: { parent, child }, line }
       | parentOf previousGraph child == Just parent = Nothing
       | otherwise = findNode elements parent <#> \{ item } -> { item, line }
-    endpoint { drawn } { node, bounds } = { node, marker: bounds.marker, drawn }
+    endpoint { item, drawn } { node, bounds } = { node, item, marker: bounds.marker, drawn }
     endpoints = Array.zipWith endpoint elements nodeBounds
   -- Both arrays follow the authored child order, even after a reconnection
-  renderLines <- Array.zipWithA (prepareConnection viewport endpoints) lines links
-  feedback <-
-    lift $ Feedback.create win { connections, elements, connectionElements, seed, reduced }
+  renderLines <- Array.zipWithA (prepareConnection environment endpoints) lines links
+  feedback <- lift $ Feedback.create win
+    { connections
+    , elements
+    , connectionElements
+    , seed
+    , reduced
+    , bounds: nodeBounds
+    , viewport
+    , discovery: page.discovery
+    , requestFrame
+    }
   lift do
     setClass canvas "rearranged" rearranged
     for_ (Array.zipWith positionNode elements nodeBounds) identity
@@ -379,7 +409,9 @@ createView (Page page) { viewport, reduced, seed, previousGraph } requested = ru
     select next = do
       previous <- Ref.read destination
       when (previous /= next) do
-        for_ (previous >>= findNode elements) \old -> setClass old.item "destination" false
+        for_ (previous >>= findNode elements) \old -> do
+          setClass old.item "destination" false
+          runEffectFn3 setStylePropertyImpl old.item "--lean" ""
         for_ (next >>= findNode elements) \new -> setClass new.item "destination" true
         Ref.write next destination
     render preview placements = do
@@ -406,4 +438,5 @@ createView (Page page) { viewport, reduced, seed, previousGraph } requested = ru
     , render
     , rest
     , beginReturn
+    , celebrateRestore: unless reduced $ setClass canvas "restored" true
     }
