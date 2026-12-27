@@ -2,6 +2,7 @@ package:
   name: zelenya
   dependencies:
     - arrays
+    - control
     - datetime
     - effect
     - foldable-traversable
@@ -10,10 +11,11 @@ package:
     - hylograph-selection
     - hylograph-transitions
     - integers
+    - js-timers
     - lcg
     - maybe
-    - numbers
     - nullable
+    - numbers
     - prelude
     - refs
     - transformers

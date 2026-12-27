@@ -1,7 +1,10 @@
-module Browser.View (View, Drawing, Page, bindPage, createView, setClass) where
+module Browser.View (View, Drawing, Page, bindPage, createView) where
 
 import Prelude
 
+import Browser.Feedback (Feedback, setClass)
+import Browser.Feedback as Feedback
+import Control.Alt ((<|>))
 import Control.Monad.Maybe.Trans (MaybeT(..), lift, runMaybeT)
 import Data.Array as Array
 import Data.Foldable (for_)
@@ -11,12 +14,13 @@ import Data.Traversable (for)
 import Effect (Effect)
 import Effect.Ref as Ref
 import Effect.Uncurried (EffectFn3, runEffectFn3)
-import Graph.Connections (Connections, availableParents, edges, original, parentOf)
+import Graph.Connections (Connections, edges, original, parentOf)
+import Graph.Connections as Connections
 import Graph.Geometry
   (NodeBounds, Offset(..), Position(..), distance, offsetFrom, translate, zeroOffset)
 import Graph.Geometry as Geometry
 import Graph.Layout (Canvas, Measured, Viewport)
-import Graph.Model (Connection, Node(..), describe, nodeForKey, nodes)
+import Graph.Model (findNode, Connection, Node(..), describe, nodeForKey, nodes)
 import Graph.Navigation (FocusMove(..), nearest)
 import Graph.Placement (LayoutMode(..))
 import Physics.Composition (arrange)
@@ -31,11 +35,11 @@ import Physics.Spacing
   , opacity
   )
 import Random.LCG (Seed)
-import Web.DOM.DOMTokenList as Token
 import Web.DOM.Element (DOMRect, Element)
 import Web.DOM.Element as Element
 import Web.DOM.Node as DOM
 import Web.DOM.ParentNode (QuerySelector(..), querySelector)
+import Web.HTML (window)
 import Web.HTML.HTMLElement as HTMLElement
 
 type Drawing =
@@ -49,6 +53,8 @@ type View =
   { environment :: Environment
   , drawing :: Drawing
   , rearranged :: Boolean
+  , feedback :: Feedback
+  , restoreFeedback :: Effect Unit
   , origin :: Position
   , moveFocus :: Node -> FocusMove -> Effect Unit
   , keyboardFocus :: Effect (Maybe Node)
@@ -61,11 +67,6 @@ type View =
   }
 
 foreign import setStylePropertyImpl :: EffectFn3 Element String String Unit
-
-setClass :: Element -> String -> Boolean -> Effect Unit
-setClass element name enabled = do
-  classes <- Element.classList element
-  void $ Token.toggleForce classes name enabled
 
 find :: Element -> String -> MaybeT Effect Element
 find parent selector = MaybeT $ querySelector (QuerySelector selector) (Element.toParentNode parent)
@@ -188,9 +189,6 @@ measureNode canvas entry = ado
 controlFor :: NodeElement -> Element
 controlFor entry = fromMaybe entry.item entry.native
 
-findNode :: forall r. Array { node :: Node | r } -> Node -> Maybe { node :: Node | r }
-findNode items node = Array.find (\entry -> entry.node == node) items
-
 type Endpoint = { node :: Node, marker :: Position, drawn :: Ref.Ref Placement }
 
 prepareConnection ::
@@ -274,17 +272,21 @@ createView ::
 createView (Page page) { viewport, reduced, seed, previousGraph } requested = runMaybeT do
   let
     { canvas, elements, careButton, status, lines, destination } = page
+  win <- lift window
   lift $ setClass canvas "interactive" true
   area@{ width, height } <- lift $ Element.getBoundingClientRect canvas
   let
     size = { viewport, width, height }
     environment = { viewport, width, height, reduced, gutter: area.left }
-  -- Current and restore positions always share the same canvas and measurements.
+  -- Current and restore positions always share the same canvas and measurements
   drawing <- lift case requested of
     Just current
       | current.canvas == size -> pure current
     _ -> do
+      -- Measure the resting marker even if a lift is still easing out
+      setClass canvas "measuring" true
       measured <- for elements (measureNode area)
+      setClass canvas "measuring" false
       let
         graph = maybe original _.connections requested
         fit connections select = case requested of
@@ -304,15 +306,19 @@ createView (Page page) { viewport, reduced, seed, previousGraph } requested = ru
     rearranged = connections /= original || nodeBounds /= originalBounds
     action = if rearranged then "Restore original connections" else "Shuffle connections"
     links = edges connections
-    landing = Array.mapMaybe receiving links
-    receiving { parent, child }
+    connectionElements = Array.zipWith (\{ line } edge -> { line, edge }) lines links
+    changedConnections = Array.mapMaybe changedConnection connectionElements
+    changedConnection { edge: { parent, child }, line }
       | parentOf previousGraph child == Just parent = Nothing
-      | otherwise = findNode elements parent
+      | otherwise = findNode elements parent <#> \{ item } -> { item, line }
     endpoint { drawn } { node, bounds } = { node, marker: bounds.marker, drawn }
     endpoints = Array.zipWith endpoint elements nodeBounds
-  -- Both arrays follow the authored child order, even after a reconnection.
+  -- Both arrays follow the authored child order, even after a reconnection
   renderLines <- Array.zipWithA (prepareConnection viewport endpoints) lines links
+  feedback <-
+    lift $ Feedback.create win { connections, elements, connectionElements, seed, reduced }
   lift do
+    setClass canvas "rearranged" rearranged
     for_ (Array.zipWith positionNode elements nodeBounds) identity
     Element.setAttribute "aria-label" ("Care — " <> action) careButton
     Element.setAttribute "title" action careButton
@@ -320,13 +326,13 @@ createView (Page page) { viewport, reduced, seed, previousGraph } requested = ru
     for_ elements \entry@{ node, item, native } -> do
       let
         control = controlFor entry
-        options = availableParents connections node
+        availableParents = Connections.availableParents connections node
         name = maybe "" (\n -> (describe n).label) (parentOf connections node)
         navigation = "ArrowLeft ArrowRight ArrowUp ArrowDown Home"
-      -- Allow arrow focus on static nodes without adding them to the Tab order.
+      -- Allow arrow focus on static nodes without adding them to the Tab order
       unless (isJust native)
-        $ Element.setAttribute "tabindex" (if Array.null options then "-1" else "0") item
-      if Array.null options
+        $ Element.setAttribute "tabindex" (if Array.null availableParents then "-1" else "0") item
+      if Array.null availableParents
       then do
         Element.setAttribute "aria-keyshortcuts" navigation control
         Element.removeAttribute "aria-description" control
@@ -347,50 +353,56 @@ createView (Page page) { viewport, reduced, seed, previousGraph } requested = ru
       let
         control = controlFor <$> (target >>= findNode elements)
       for_ (control >>= HTMLElement.fromElement) HTMLElement.focus
-    keyboardFocus = runMaybeT do
-      item <- find canvas "li:focus-visible, li:has(:focus-visible)"
+    selected selector = do
+      item <- find canvas selector
       key <- lift $ Element.id item
       MaybeT $ pure $ nodeForKey key
+    focused = selected "li:focus-visible, li:has(:focus-visible)"
+    restoreFeedback =
+      runMaybeT (focused <|> selected ".hover-enabled li:hover") >>= feedback.highlightPath
+    keyboardFocus = runMaybeT focused
     origin = Position { x: area.left, y: area.top }
     announce = flip DOM.setTextContent (Element.toNode status)
-    markLanding enabled = for_ landing \entry -> setClass entry.item "landing" enabled
-    beginReturn = setClass canvas "moving" true *> markLanding true
-    hold node options = do
-      markLanding false
+    highlightReconnections enabled = for_ changedConnections \{ item, line } -> do
+      setClass item "receiving" enabled
+      setClass line "joined" enabled
+    beginReturn = setClass canvas "moving" true *> highlightReconnections true
+    markDrag held availableParents = for_ elements \{ item, node } -> do
+      setClass item "held" (Just node == held)
+      setClass item "available" (Array.elem node availableParents)
+    hold node availableParents = do
+      feedback.highlightBranch node
+      highlightReconnections false
       setClass canvas "moving" true
-      for_ elements \entry -> do
-        setClass entry.item "held" (entry.node == node)
-        setClass entry.item "available" (Array.elem entry.node options)
+      markDrag (Just node) availableParents
+    clearDrag = markDrag Nothing []
     select next = do
       previous <- Ref.read destination
       when (previous /= next) do
         for_ (previous >>= findNode elements) \old -> setClass old.item "destination" false
         for_ (next >>= findNode elements) \new -> setClass new.item "destination" true
         Ref.write next destination
-    release = do
-      select Nothing
-      for_ elements \entry -> do
-        setClass entry.item "held" false
-        setClass entry.item "available" false
     render preview placements = do
       select (map _.parent preview)
       for_ (Array.zipWith renderNode elements placements) identity
       for_ renderLines \draw -> draw preview
     rest = do
-      markLanding false
-      release
+      highlightReconnections false
+      clearDrag
       setClass canvas "moving" false
       render Nothing (Array.replicate (Array.length elements) atRest)
   pure
     { environment
     , drawing
     , rearranged
+    , feedback
+    , restoreFeedback
     , moveFocus
     , keyboardFocus
     , origin
     , announce
     , hold
-    , release
+    , release: feedback.clearFeedback *> select Nothing *> clearDrag
     , render
     , rest
     , beginReturn

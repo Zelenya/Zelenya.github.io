@@ -11,7 +11,7 @@
   --pink: #ff89b5;
   --cream: #ffeba9;
   --lilac: #dfdafa;
-  --thread: #fff0be;
+  --connection: #fff0be;
 }
 
 body {
@@ -41,7 +41,7 @@ svg {
 }
 
 line {
-  stroke: var(--thread);
+  stroke: var(--connection);
   stroke-linecap: round;
   stroke-width: 1.5;
   vector-effect: non-scaling-stroke;
@@ -110,34 +110,6 @@ li::before {
   letter-spacing: -.015em;
   word-spacing: .025em;
   text-align: center;
-}
-
-@media (hover: hover) {
-  a:hover .label {
-    color: var(--ink);
-    text-decoration: underline 1.5px var(--pink);
-    text-underline-offset: .15em;
-  }
-}
-
-li:focus-visible, a:focus-visible, .care button:focus-visible {
-  outline: none;
-}
-
-li:is(:focus-visible, :has(:focus-visible))::after {
-  content: "";
-  position: absolute;
-  translate: -50% -50%;
-  width: calc(var(--diameter) + 10px);
-  aspect-ratio: 1;
-  border-radius: 50%;
-  border: 2px solid var(--cream);
-  box-shadow: 0 0 0 2px var(--navy);
-  pointer-events: none;
-}
-
-.care:has(:focus-visible)::after {
-  width: calc(var(--diameter) + 16px);
 }
 
 .major {
@@ -230,6 +202,8 @@ small {
   letter-spacing: -.02em;
 }
 
+/* Responsive layout */
+
 @media (820px < width < 960px) {
   .contact .label { width: 4em; }
 }
@@ -242,6 +216,8 @@ small {
   .project .label { font-size: clamp(15px, 4.1vw, 17px); }
   .link .label { font-size: clamp(14px, 3.85vw, 16px); }
 }
+
+/* Pointer and keyboard interaction */
 
 .care, .interactive li {
   -webkit-user-select: none;
@@ -273,8 +249,60 @@ small {
   height: 16px;
   border-radius: 50%;
 }
-main:not(.moving) .label { z-index: 1; }
-.interactive .label { transform: var(--label-adjustment, none); }
+
+li[tabindex], a, .care button { scroll-margin-block: 68px; }
+
+.announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* Hover and focus */
+
+@media (hover: hover) {
+  main:not(.moving) a:hover .label {
+    color: var(--ink);
+    text-decoration: underline 1.5px var(--pink);
+    text-underline-offset: .15em;
+  }
+}
+
+li:focus-visible, a:focus-visible, .care button:focus-visible {
+  outline: none;
+}
+
+li:is(:focus-visible, :has(:focus-visible))::after {
+  content: "";
+  position: absolute;
+  translate: -50% -50%;
+  width: calc(var(--diameter) + 10px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  border: 2px solid var(--cream);
+  box-shadow: 0 0 0 2px var(--navy);
+  pointer-events: none;
+}
+
+.care:has(:focus-visible)::after {
+  width: calc(var(--diameter) + 16px);
+}
+
+main:has(li.traced) line:not(.traced) { opacity: .36; }
+line.traced {
+  stroke: var(--cream);
+  stroke-width: 2.4;
+  opacity: 1;
+}
+.traced:not(.care, :focus-visible, :has(:focus-visible)) .mark {
+  box-shadow: 0 0 0 4px var(--navy), 0 0 0 5px var(--ring-color, var(--pink));
+}
+.project.traced { --ring-color: var(--cream); }
+.link.traced .mark { background: var(--pink); }
+.care.traced:not(:has(:focus-visible)) .mark { outline: 2px solid var(--cream); outline-offset: 6px; }
+
 .wave .mark { scale: var(--lift); }
 .wave .mark::before {
   content: "";
@@ -286,7 +314,33 @@ main:not(.moving) .label { z-index: 1; }
   opacity: var(--wave);
 }
 .project.wave .mark::before { border-color: var(--cream); }
-.moving li { z-index: var(--layer, 0); }
+
+@media (prefers-reduced-motion: no-preference) {
+  main:not(.moving) line { transition: opacity 180ms, stroke 180ms, stroke-width 180ms; }
+  .mark { transition: transform 230ms cubic-bezier(.2,.9,.35,1.5), background-color 180ms; }
+  .traced .mark { transform: scale(1.12); }
+  .project.traced .mark { transform: rotate(14deg) scale(1.09); }
+}
+
+/* Dragging and settling */
+
+.interactive .held, .interactive .held a { cursor: grabbing; }
+
+.held .mark {
+  background: var(--cream);
+  border-color: var(--cream);
+  outline: 2px solid var(--navy);
+}
+.held .label { color: var(--pink); }
+.moving line.carried {
+  stroke: var(--cream);
+  stroke-width: 2.5;
+  opacity: var(--stretch, 1);
+}
+
+main:not(.moving) .label { z-index: 1; }
+.interactive .label { transform: var(--label-adjustment, none); }
+
 /* Leave the empty corners of a label clear for passing connections */
 .interactive .label::before {
   content: "";
@@ -298,59 +352,34 @@ main:not(.moving) .label { z-index: 1; }
   box-shadow: 0 0 2px .5px var(--navy);
   pointer-events: none;
 }
+
+.moving li { z-index: var(--layer, 0); }
 .moving :is(.mark, .label) { opacity: var(--visibility, 1); }
 .moving line { stroke-opacity: var(--visibility, 1); }
 .moving li.covered .label { pointer-events: none; }
 .moving li:is(:focus-visible, :has(:focus-visible)) { z-index: 4; }
 .moving li:is(:focus-visible, :has(:focus-visible)) :is(.mark, .label) { opacity: 1; }
+
 @media (prefers-reduced-motion: no-preference) {
-  .moving :is(.mark, .label) { transition: opacity 95ms ease-out; }
+  .moving .label { transition: opacity 95ms ease-out; }
+  .moving .mark { transition: opacity 95ms ease-out, transform 290ms cubic-bezier(.2,.95,.3,1.55); }
   .moving line { transition: stroke-opacity 95ms ease-out; }
   .moving .crowded :is(.mark, .label), .moving line.crowded { transition-delay: 100ms; }
-}
-.interactive .held, .interactive .held a { cursor: grabbing; }
-
-li[tabindex], a, .care button { scroll-margin-block: 68px; }
-
-.care button {
-  border: 0;
-  padding: 0;
-  background: transparent;
-  font: inherit;
-  cursor: default;
+  .interactive:not(.moving) li:active .mark { transform: scale(.84); }
+  .held .mark { transform: scale(1.42); }
+  .project.held .mark { transform: rotate(23deg) scale(1.23); }
 }
 
-.care button:enabled { cursor: pointer; }
-
-@media (hover: hover) {
-  .care button:enabled:hover .mark { outline: 2px solid var(--cream); outline-offset: 6px; }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .care button:enabled .mark::before { animation: heartbeat 950ms ease-in-out 850ms; }
-}
-
-@keyframes heartbeat {
-  0%, 100% { scale: 1; }
-  35% { scale: 1.16; }
-}
+/* Reconnection */
 
 /* Keep the receiving marker visible while the branch settles around it */
-.moving .landing .mark {
+.moving .receiving .mark {
   outline: 2px dashed var(--cream);
   outline-offset: 6px;
   opacity: 1;
 }
-.moving .landing .label { opacity: 1; color: var(--cream); }
-.moving li.landing { z-index: 5; }
-
-.announcement {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  overflow: hidden;
-  clip-path: inset(50%);
-}
+.moving .receiving .label { opacity: 1; color: var(--cream); }
+.moving li.receiving { z-index: 5; }
 
 .available .mark {
   outline: 1.5px dashed var(--cream);
@@ -364,13 +393,81 @@ li[tabindex], a, .care button { scroll-margin-block: 68px; }
   outline-offset: 9px;
 }
 
-.moving line.joining {
+.moving line.joined, .moving line.joining {
   stroke: var(--pink);
   stroke-width: 2.5;
+}
+
+.moving line.joining {
   stroke-dasharray: none;
   opacity: 1;
   stroke-opacity: 1;
 }
+
+@media (prefers-reduced-motion: no-preference) {
+  .moving line.joined { animation: reconnect 540ms ease-in forwards; }
+}
+
+@keyframes reconnect {
+  60% { stroke: var(--pink); stroke-width: 2.5; }
+  to { stroke: var(--connection); stroke-width: 1.5; }
+}
+
+/* Care */
+
+.care button {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  font: inherit;
+  cursor: default;
+}
+
+.care button:enabled { cursor: pointer; }
+
+/* The filled heart means Care can bring the original graph back */
+.rearranged .care .mark { background: var(--navy); border: 1.5px solid var(--pink); }
+.rearranged .care .mark::before { background: var(--pink); }
+
+/* Ambient motion */
+
+@media (prefers-reduced-motion: no-preference) {
+  .care.pulse .mark::before { animation: heartbeat 850ms ease-in-out; }
+  line.pulse { animation: glint 1250ms 370ms ease-in-out; }
+  .project.pulse .mark { animation: nod 1100ms 700ms ease-in-out; }
+  .interactive .contact .mark {
+    animation: greeting 680ms 340ms ease-in-out;
+    animation-composition: add;
+  }
+}
+
+@keyframes heartbeat {
+  25% { scale: 1.2; }
+  46% { scale: .96; }
+  66% { scale: 1.12; }
+}
+
+@keyframes glint {
+  48% { stroke: var(--pink); stroke-width: 2.2; opacity: 1; }
+}
+
+@keyframes nod {
+  40% { transform: translateY(-3px) rotate(17deg) scale(1.1); }
+  72% { transform: rotate(-4deg); }
+}
+
+@keyframes greeting {
+  30% { transform: rotate(-20deg) scale(.92, 1.35); }
+  62% { transform: rotate(20deg) scale(1.14, .91); }
+}
+
+/* Measure markers at rest even during an animation */
+.measuring .mark {
+  transition: none;
+  transform: none !important;
+}
+
+/* Fallback layout */
 
 main:not(.interactive) :is(svg, .mark), main:not(.interactive) li::before { display: none; }
 main:not(.interactive) ul {

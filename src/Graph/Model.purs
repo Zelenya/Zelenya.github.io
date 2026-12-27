@@ -6,6 +6,7 @@ module Graph.Model
   , Connection
   , nodes
   , describe
+  , findNode
   , nodeForKey
   , alternativeParents
   )
@@ -130,6 +131,9 @@ describe = case _ of
   link key label parent url = node key label (Link url) (Just parent)
 
 type Connection = { parent :: Node, child :: Node }
+
+findNode :: forall r. Array { node :: Node | r } -> Node -> Maybe { node :: Node | r }
+findNode items node = Array.find (\entry -> entry.node == node) items
 
 nodeForKey :: String -> Maybe Node
 nodeForKey key = Array.find (\node -> (describe node).key == key) nodes

@@ -17,7 +17,8 @@ import Data.Foldable (and, any, foldl, sum)
 import Data.Int (toNumber)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Number (abs, atan2, pi, sqrt)
-import Graph.Connections (Connections, lineage, parentOf, original, reconnect, shuffleOptions)
+import Graph.Connections
+  (Connections, belongsToBranch, parentOf, original, reconnect, shuffleOptions)
 import Graph.Geometry
   ( Distance(..)
   , NodeBounds
@@ -293,8 +294,8 @@ shuffle seed canvas measured = foldl tryMove initial options.candidates
   nearby a b = distance (offsetFrom a.bounds.marker b.bounds.marker) <= Pixels (spacing * 1.6)
 
   overlaps connections child { child: other } = (parentOf original other == parentOf original child)
-    || Array.elem child (lineage connections other)
-    || Array.elem other (lineage connections child)
+    || belongsToBranch connections child other
+    || belongsToBranch connections other child
 
   tryMove state@{ connections, layout, moves } edge@{ child } = fromMaybe state do
     guard (Array.length moves < options.count)

@@ -11,6 +11,9 @@ export function observeLayoutImpl(canvas, measure) {
   })
 }
 
+// WebKit can send mouse events after scrolling on a touch-only screen
+export const supportsHoverImpl = () => matchMedia('(any-hover: hover)').matches
+
 // web-pointerevents has no Eq instance for PointerId
 export const samePointerImpl = (a, b) => a === b
 

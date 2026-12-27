@@ -4,6 +4,7 @@ module Browser.Gesture
   , Intent(..)
   , Drag
   , elapsedSince
+  , isTouch
   , intent
   , startDrag
   , shouldMove

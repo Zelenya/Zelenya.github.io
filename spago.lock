@@ -6,6 +6,7 @@
         "core": {
           "dependencies": [
             "arrays",
+            "control",
             "datetime",
             "effect",
             "foldable-traversable",
@@ -14,6 +15,7 @@
             "hylograph-selection",
             "hylograph-transitions",
             "integers",
+            "js-timers",
             "lcg",
             "maybe",
             "nullable",
@@ -1202,6 +1204,15 @@
         "functions",
         "integers",
         "maybe",
+        "prelude"
+      ]
+    },
+    "js-timers": {
+      "type": "registry",
+      "version": "6.1.0",
+      "integrity": "sha256-mYEL4zjFOzrDeVCnR9Hg3pcZaBZilB6zPGaZ4fzRmzg=",
+      "dependencies": [
+        "effect",
         "prelude"
       ]
     },

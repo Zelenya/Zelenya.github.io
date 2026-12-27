@@ -4,9 +4,11 @@ module Graph.Connections
   , edges
   , parentOf
   , lineage
+  , belongsToBranch
   , availableParents
   , reconnect
   , shuffleOptions
+  , seededOrder
   , Direction(..)
   , cycleParent
   )
@@ -43,6 +45,9 @@ lineage connections node = Array.cons node case parentOf connections node of
   Nothing -> []
   Just parent -> lineage connections parent
 
+belongsToBranch :: Connections -> Node -> Node -> Boolean
+belongsToBranch connections root node = Array.elem root (lineage connections node)
+
 possibleParents :: Node -> Array Node
 possibleParents node = Array.fromFoldable (describe node).mainParent <> alternativeParents node
 
@@ -50,7 +55,7 @@ availableParents :: Connections -> Node -> Array Node
 availableParents connections child = Array.filter allowed (possibleParents child)
   where
   current = parentOf connections child
-  allowed parent = current /= Just parent && not (Array.elem child (lineage connections parent))
+  allowed parent = current /= Just parent && not (belongsToBranch connections child parent)
 
 reconnect :: Connections -> Connection -> Maybe Connections
 reconnect connections@(Connections changes) edge@{ child, parent }
@@ -72,12 +77,18 @@ shuffleCandidates = do
   guard (not (Array.elem child grandparents))
   availableParents original child <#> \parent -> { child, parent }
 
+seededOrder :: forall a. Seed -> Array a -> { order :: Array a, next :: Seed }
+seededOrder seed items = do
+  let
+    rank current item = { accum: lcgNext current, value: { item, rank: current } }
+    { value, accum } = mapAccumL rank seed items
+  { order: map _.item (Array.sortWith _.rank value), next: accum }
+
 shuffleOptions :: Seed -> { count :: Int, candidates :: Array Connection }
 shuffleOptions seed = do
   let
-    rank current edge = { accum: lcgNext current, value: { edge, rank: current } }
-    { value, accum } = mapAccumL rank seed shuffleCandidates
-  { count: 2 + unSeed accum `mod` 2, candidates: map _.edge (Array.sortWith _.rank value) }
+    { order, next } = seededOrder seed shuffleCandidates
+  { count: 2 + unSeed next `mod` 2, candidates: order }
 
 data Direction = Previous | Next
 
