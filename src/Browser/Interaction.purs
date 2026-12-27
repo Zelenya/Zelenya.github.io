@@ -16,9 +16,10 @@ import Data.Time.Duration (Milliseconds(..))
 import Data.Traversable (for, traverse)
 import Effect (Effect)
 import Effect.Ref as Ref
-import Effect.Uncurried (EffectFn1, EffectFn2, mkEffectFn1, runEffectFn2)
+import Effect.Uncurried (EffectFn1, EffectFn2, mkEffectFn1, mkEffectFn2, runEffectFn2)
 import Graph.Connections (Direction(..), availableParents, cycleParent, original, reconnect)
-import Graph.Geometry (Distance(..), Position(..), distance)
+import Graph.Geometry (Distance(..), Offset, Position(..), distance)
+import Graph.History as History
 import Graph.Layout (Viewport(..))
 import Graph.Model (Node(Care), describe, nodeForKey)
 import Graph.Navigation (Arrow(..), FocusMove(..))
@@ -52,6 +53,7 @@ type BrowserSnapshot = { now :: RAF.Timestamp, height :: Distance, scrollY :: Di
 type ControllerConfig =
   { window :: Window.Window
   , suppressClick :: Ref.Ref Boolean
+  , history :: Ref.Ref (History.History View.Drawing)
   , redraw :: View.Drawing -> Sim.World -> Effect Unit
   , previous :: Maybe Sim.World
   , initialScroll :: Distance
@@ -70,9 +72,11 @@ type Handlers =
   , cycle :: Node -> Direction -> Effect Boolean
   , reveal :: Node -> Effect Unit
   , care :: Effect Unit
+  , travel :: History.Direction -> Effect Boolean
   , dispose :: Effect Unit
   }
 
+foreign import observeSwipeImpl :: EffectFn2 Element (EffectFn2 Offset Offset Unit) Unit
 foreign import observeLayoutImpl ::
   EffectFn2 Element (EffectFn1 { mobile :: Boolean, reduced :: Boolean } Unit) Unit
 foreign import supportsHoverImpl :: Effect Boolean
@@ -122,6 +126,7 @@ installListeners win canvas bindings = do
   doc <- Window.document win
   seed <- randomSeed
   activeHandlers <- Ref.new Nothing
+  history <- Ref.new History.empty
   -- A resize can replace the controller before the click arrives
   suppressClick <- Ref.new false
   let
@@ -139,8 +144,8 @@ installListeners win canvas bindings = do
         previousGraph = maybe original _.view.drawing.connections prior
       initialScroll <- Pixels <$> Window.scrollY win
       measured <- View.createView bindings { viewport, reduced, seed, previousGraph } requested
-      handlers <- for measured \view ->
-        createHandlers { window: win, suppressClick, redraw, previous, initialScroll, view }
+      handlers <- for measured \view -> createHandlers
+        { window: win, suppressClick, history, redraw, previous, initialScroll, view }
       Ref.write handlers activeHandlers
       setClass canvas "interactive" (isJust handlers)
       withActive \next -> next.view.keyboardFocus >>= flip for_ next.reveal
@@ -169,7 +174,15 @@ installListeners win canvas bindings = do
       Nothing -> view.restoreFeedback
       Just node -> view.feedback.highlightPath (Just node)
   runEffectFn2 observeLayoutImpl canvas (mkEffectFn1 (\settings -> rebuild settings Nothing))
-  onPointer graph PointerEvents.pointerdown \handlers e position snapshot ->
+  runEffectFn2 observeSwipeImpl canvas $ mkEffectFn2 \first second -> withActive \handlers ->
+    when (handlers.view.environment.viewport == Mobile) do
+      for_ (Gesture.swipeDirection first second) (void <<< handlers.travel)
+  onPointer graph PointerEvents.pointerdown \handlers e position snapshot -> do
+    let
+      extraTouch = Gesture.isTouch (Pointer.pointerType e) && not (Pointer.isPrimary e)
+    when (extraTouch && handlers.view.environment.viewport == Mobile) do
+      handlers.finish Cancelled Nothing snapshot.now
+      Ref.write true suppressClick
     when (Pointer.isPrimary e && Mouse.button (Pointer.toMouseEvent e) == 0) do
       withEventNode (Pointer.toEvent e) \target node -> do
         marker <- Element.closest (QuerySelector ".mark") target
@@ -212,8 +225,20 @@ installListeners win canvas bindings = do
     on page kind \event -> for_ (Pointer.fromEvent event) \e ->
       cancelInteraction $ Just $ Pointer.pointerId e
   on page blur \_ -> cancelInteraction Nothing
-  on page keydown \event -> for_ (Keyboard.fromEvent event) \e ->
+  on page keydown \event -> for_ (Keyboard.fromEvent event) \e -> do
     when (Keyboard.key e == "Escape") (cancelInteraction Nothing)
+    let
+      shortcut = Keyboard.key e == "z" || Keyboard.key e == "Z"
+      modified = Keyboard.ctrlKey e /= Keyboard.metaKey e
+    when (shortcut && modified && not (Keyboard.altKey e || Keyboard.isComposing e)) do
+      for_ (targetElement event) \target -> do
+        editor <- Element.closest
+          (QuerySelector "input, textarea, select, [contenteditable], [role=textbox]") target
+        unless (isJust editor) $ withActive \handlers -> do
+          let
+            direction = if Keyboard.shiftKey e then History.Redo else History.Undo
+          changed <- handlers.travel direction
+          when changed $ Event.preventDefault event
   on graph keydown \event -> for_ (Keyboard.fromEvent event) \e ->
     unless (Keyboard.metaKey e || Keyboard.altKey e || Keyboard.ctrlKey e || Keyboard.isComposing e)
       do
@@ -253,7 +278,7 @@ installListeners win canvas bindings = do
 createHandlers :: ControllerConfig -> Effect Handlers
 createHandlers config = do
   let
-    { window: win, suppressClick, redraw, previous, view } = config
+    { window: win, suppressClick, history, redraw, previous, view } = config
     layout@{ connections, originalBounds } = view.drawing
     Pixels initialScroll = config.initialScroll
     environment = view.environment
@@ -427,6 +452,7 @@ createHandlers config = do
     describeMove { child, parent } =
       (describe child).label <> " connected to " <> (describe parent).label
     change world next bounds message = do
+      Ref.modify_ (History.record layout) history
       view.announce message
       redraw (layout { connections = next, bounds = bounds }) world
     connect world child parent = case reconnect connections { child, parent } of
@@ -458,6 +484,17 @@ createHandlers config = do
         y = origin.y + initialScroll - scrollY + center.y
       when (y - halfHeight < 8.0 || y + halfHeight > height - 8.0)
         $ Window.scrollBy 0 (Int.round (y - height / 2.0)) win
+    travel direction = worldForReconnection >>= maybe (pure false) \world -> do
+      stack <- Ref.read history
+      case History.step direction layout stack of
+        Nothing -> pure false
+        Just next -> do
+          Ref.write next.history history
+          view.announce case direction of
+            History.Undo -> "Undid last change"
+            History.Redo -> "Redid last change"
+          redraw next.value world
+          pure true
     care = worldForReconnection >>= flip for_ \world ->
       if view.rearranged
       then change world original originalBounds "Original connections restored"
@@ -567,5 +604,6 @@ createHandlers config = do
     , cycle
     , reveal
     , care
+    , travel
     , dispose
     }

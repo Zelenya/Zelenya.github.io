@@ -13,6 +13,7 @@ package:
     - integers
     - js-timers
     - lcg
+    - lists
     - maybe
     - nullable
     - numbers

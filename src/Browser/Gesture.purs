@@ -6,6 +6,7 @@ module Browser.Gesture
   , elapsedSince
   , isTouch
   , intent
+  , swipeDirection
   , startDrag
   , shouldMove
   , trackMovement
@@ -16,9 +17,12 @@ module Browser.Gesture
 
 import Prelude
 
+import Control.Alternative (guard)
+import Data.Maybe (Maybe)
 import Data.Number (abs, exp)
 import Data.Time.Duration (Milliseconds(..))
 import Graph.Geometry (Distance(..), Offset(..), Position(..), distance, offsetFrom)
+import Graph.History as History
 import Hylograph.Transition.RAF (Timestamp)
 import Web.PointerEvent.PointerEvent (PointerId, PointerType(..))
 
@@ -74,6 +78,15 @@ intent press point = classify (dragThreshold press.input) (offsetFrom press.star
     | distance movement <= limit = Tap
     | isTouch press.input && press.target == Label && vertical delta = Scroll
     | otherwise = Drag
+
+-- Require both fingers to travel together so pinching and scrolling leave history alone
+swipeDirection :: Offset -> Offset -> Maybe History.Direction
+swipeDirection (Offset a) (Offset b) = do
+  guard (horizontal a && horizontal b && together)
+  pure (if a.x < 0.0 then History.Undo else History.Redo)
+  where
+  horizontal finger = abs finger.x >= 48.0 && abs finger.y * 2.0 <= abs finger.x
+  together = abs (a.x - b.x) <= 24.0 && abs (a.y - b.y) <= 24.0
 
 easedDragOffset :: DragThreshold -> Offset -> Offset
 easedDragOffset (DragThreshold (Pixels limit)) movement@(Offset delta) = do

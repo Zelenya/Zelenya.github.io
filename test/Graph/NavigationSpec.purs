@@ -24,7 +24,7 @@ directionalFocus :: Gen Result
 directionalFocus = do
   x <- pixels 0 1440
   y <- pixels 0 980
-  -- A small grid exercises ties, coincident markers and exact diagonals.
+  -- A small grid exercises ties, coincident markers and exact diagonals
   points <- for [ Design, Art, Play, GitHub ] \node -> do
     ahead <- pixels (-4) 4
     across <- pixels (-4) 4

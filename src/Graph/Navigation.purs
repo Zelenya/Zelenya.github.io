@@ -25,7 +25,7 @@ nearest arrow current markers = do
           Right -> x
           Up -> -y
           Down -> y
-      -- Stay within 45 degrees of the arrow, even at the edge of the graph.
+      -- Stay within 45 degrees of the arrow, even at the edge of the graph
       if forward > 0.0 && forward >= max (abs x) (abs y)
       then Just { node, separation: distance delta }
       else Nothing
