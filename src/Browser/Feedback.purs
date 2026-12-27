@@ -68,6 +68,7 @@ tug viewport parent project = do
 type Feedback =
   { highlightPath :: Maybe Node -> Effect Unit
   , highlightBranch :: Node -> Effect Unit
+  , tap :: Node -> Effect Unit
   , clearFeedback :: Effect Unit
   , reconnected :: Effect Unit
   , tugAt :: Milliseconds -> Effect (Maybe (Located -> Placement))
@@ -173,6 +174,12 @@ create win config = do
     highlightPath = case _ of
       Nothing -> clearFeedback *> (nextDelay true >>= schedulePulse)
       Just node -> activate (highlight node)
+    -- Touch has no hover exit, so release the highlight after the longest clip
+    tap node = do
+      clearFeedback
+      highlight node true
+      schedule (Milliseconds 1700.0) (clearFeedback *> (nextDelay false >>= schedulePulse))
+        (highlight node false)
     reconnected = Ref.write Reconnected discovery
     highlightBranch node = do
       Ref.modify_ (max Dragged) discovery
@@ -180,4 +187,4 @@ create win config = do
         branchConnections =
           Array.filter (belongsToBranch connections node <<< _.edge.child) connectionElements
       activate \enabled -> for_ branchConnections \{ line } -> setClass line "carried" enabled
-  pure { clearFeedback, highlightPath, highlightBranch, reconnected, tugAt }
+  pure { clearFeedback, highlightPath, highlightBranch, tap, reconnected, tugAt }

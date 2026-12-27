@@ -1,3 +1,5 @@
+@import "./pics.css";
+
 @font-face {
   font-family: Outfit;
   src: url("fonts/outfit.woff2") format("woff2");
@@ -94,7 +96,7 @@ li::before {
   box-shadow: 0 0 1px 2.5px var(--navy);
   pointer-events: none;
 }
-.project::before { border-radius: 30%; rotate: -8deg; }
+.project::before { border-radius: 28%; }
 .care::before { box-shadow: 0 0 0 8px var(--navy); }
 
 .mark, .label {
@@ -132,21 +134,9 @@ li::before {
 }
 
 .care {
-  --diameter: 1.5em;
+  --diameter: clamp(36px, 2.15em, 46px);
   --label-x: calc(-50% - var(--diameter) / 2 - var(--care-inset));
   color: var(--pink);
-}
-
-.care .mark {
-  box-shadow: 0 0 0 4px var(--navy), 0 0 0 5px color-mix(in srgb, var(--pink) 67%, transparent), 0 0 0 8px var(--navy);
-}
-
-.care .mark::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: var(--navy);
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M16 26C13 23 7 18 7 13.5C7 8 14 7 16 12C18 7 25 8 25 13.5C25 18 19 23 16 26Z'/%3E%3C/svg%3E") center / contain no-repeat;
 }
 
 .care .label > span {
@@ -160,14 +150,35 @@ li::before {
 }
 
 .project {
-  --diameter: 1.22em;
+  --diameter: clamp(40px, 2.65em, 56px);
   color: var(--cream);
 }
 
-.project .mark {
-  background: var(--cream);
-  border-radius: 30%;
-  rotate: -8deg;
+.care .mark, .project .mark {
+  background: transparent;
+}
+
+.drawing {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  filter: drop-shadow(.34px 0 currentColor) drop-shadow(0 .34px currentColor);
+}
+
+.drawing::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: currentColor;
+  mask-image: var(--strip);
+  mask-repeat: no-repeat;
+  mask-position: 50% 0;
+  forced-color-adjust: none;
+}
+
+.care .drawing {
+  filter: drop-shadow(.5px 0 currentColor) drop-shadow(0 .5px currentColor) drop-shadow(-.4px -.4px currentColor);
 }
 
 .project .label {
@@ -175,11 +186,6 @@ li::before {
   font-weight: 565;
   letter-spacing: -.008em;
   line-height: 1.14;
-}
-
-.soon .mark {
-  border: 2px dashed var(--pink);
-  background: var(--navy);
 }
 
 small {
@@ -224,6 +230,7 @@ small {
   main { width: min(100%, 520px); height: clamp(1280px, 184svh, 1340px); }
   .major .label { font-size: clamp(18px, 5.4vw, 23px); }
   .care .label > span { font-size: clamp(26px, 7.2vw, 31px); }
+  .project { --diameter: clamp(36px, 11.4vw, 48px); }
   .project .label { font-size: clamp(15px, 4.1vw, 17px); }
   .link .label { font-size: clamp(14px, 3.85vw, 16px); }
 }
@@ -308,12 +315,11 @@ line.traced {
   stroke-width: 2.4;
   opacity: 1;
 }
-.traced:not(.care, :focus-visible, :has(:focus-visible)) .mark {
-  box-shadow: 0 0 0 4px var(--navy), 0 0 0 5px var(--ring-color, var(--pink));
+.traced:not(.care, .project, :focus-visible, :has(:focus-visible)) .mark {
+  box-shadow: 0 0 0 4px var(--navy), 0 0 0 5px var(--pink);
 }
-.project.traced { --ring-color: var(--cream); }
+.project.traced .drawing { color: var(--ink); }
 .link.traced .mark { background: var(--pink); }
-.care.traced:not(:has(:focus-visible)) .mark { outline: 2px solid var(--cream); outline-offset: 6px; }
 
 .wave .mark { scale: var(--lift); }
 .wave .mark::before {
@@ -333,14 +339,14 @@ line.traced {
     transition: transform 230ms cubic-bezier(.2,.9,.35,1.5), background-color 180ms, var(--lean-transition);
   }
   .traced .mark { transform: scale(1.12); }
-  .project.traced .mark { transform: rotate(14deg) scale(1.09); }
+  .project.traced .mark { transform: scale(1.08); }
 }
 
 /* Dragging and settling */
 
 .interactive .held, .interactive .held a { cursor: grabbing; }
 
-.held .mark {
+.held:not(.project) .mark {
   background: var(--cream);
   border-color: var(--cream);
   outline: 2px solid var(--navy);
@@ -385,7 +391,7 @@ main:not(.moving) .label { z-index: 1; }
   .moving .crowded :is(.mark, .label), .moving line.crowded { transition-delay: 100ms; }
   .interactive:not(.moving) li:active .mark { transform: scale(.84); }
   .held .mark { transform: scale(1.42); }
-  .project.held .mark { transform: rotate(23deg) scale(1.23); }
+  .project.held .mark { transform: rotate(7deg) scale(1.12); }
 }
 
 /* Reconnection */
@@ -443,9 +449,8 @@ main:not(.moving) .label { z-index: 1; }
 
 .care button:enabled { cursor: pointer; }
 
-/* The filled heart means Care can bring the original graph back */
-.rearranged .care .mark { background: var(--navy); border: 1.5px solid var(--pink); }
-.rearranged .care .mark::before { background: var(--pink); }
+/* A ring marks the way back to the original graph */
+.rearranged .care .mark { box-shadow: 0 0 0 4px var(--navy), 0 0 0 5.5px var(--pink); }
 
 @media (prefers-reduced-motion: no-preference) {
   .restored .care .mark { animation: heartbeat 720ms ease-in-out; }
@@ -454,13 +459,11 @@ main:not(.moving) .label { z-index: 1; }
 /* Ambient motion */
 
 @media (prefers-reduced-motion: no-preference) {
-  .care.pulse .mark::before { animation: breathe 850ms ease-in-out; }
+  :is(.traced, .pulse) .drawing::before, .restored.moving .care .drawing::before {
+    animation: var(--play);
+  }
+  .project.pulse .drawing::before { animation-delay: 425ms; }
   line.pulse { animation: glint 1250ms 370ms ease-in-out; }
-  .project.pulse .mark { animation: nod 1100ms 700ms ease-in-out; }
-}
-
-@keyframes breathe {
-  50% { scale: 1.12; }
 }
 
 @keyframes heartbeat {
@@ -471,11 +474,6 @@ main:not(.moving) .label { z-index: 1; }
 
 @keyframes glint {
   48% { stroke: var(--pink); stroke-width: 2.2; opacity: 1; }
-}
-
-@keyframes nod {
-  40% { transform: rotate(17deg) scale(1.1); }
-  72% { transform: rotate(-4deg); }
 }
 
 /* Measure markers at rest even during an animation */
@@ -497,7 +495,7 @@ main:not(.moving) .label { z-index: 1; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  :is(.starting, .opening) .care .mark::before { animation: intro-breathe 950ms ease-in-out; }
+  :is(.starting, .opening) .care .drawing { animation: intro-breathe 950ms ease-in-out; }
   .introducing .care .label { animation: introduce 55ms ease-out; }
   .opening { --branch-start: 130ms; --arrival: 0ms; --departure: 0ms; }
   .opening .care .mark { animation: intro-breathe 560ms ease-in-out; }
@@ -509,7 +507,7 @@ main:not(.moving) .label { z-index: 1; }
   .opening li:not(.care) .mark {
     animation: unfurl 350ms calc(var(--arrival) - 45ms) cubic-bezier(.25,.7,.35,1) backwards;
   }
-  .opening .project { --tilt: -8deg; }
+  .opening .project { --tilt: -5deg; }
 }
 
 @media (width <= 820px) and (height < 746px) and (prefers-reduced-motion: no-preference) {
@@ -557,10 +555,10 @@ main:not(.moving) .label { z-index: 1; }
   line { stroke: CanvasText; }
   line.traced, .moving line:is(.joined, .joining) { stroke: Highlight; }
   .mark { background: CanvasText; }
-  .project a .mark { background: LinkText; }
-  .link .mark, .soon .mark { background: Canvas; border-color: LinkText; }
-  .care .mark::before { background: Canvas; }
-  .rearranged .care .mark::before { background: ButtonText; }
+  .drawing { color: CanvasText; }
+  .project a .drawing { color: LinkText; }
+  .link .mark { background: Canvas; border-color: LinkText; }
+  .care .drawing { color: ButtonText; }
   .interactive li:is(:focus-visible, :has(:focus-visible))::after { border-color: Highlight; }
 }
 

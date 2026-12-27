@@ -249,7 +249,14 @@ installListeners win canvas bindings = do
           "ArrowLeft", true -> cycle Previous
           "ArrowRight", true -> cycle Next
           _, _ -> pure unit
-  on graph click \event -> withEventNode event \_ node -> when (node == Care) (withActive _.care)
+  on graph click \event -> withEventNode event \target node -> do
+    when (node == Care) (withActive _.care)
+    -- A touch pointer leaves before click, and dragged clicks are suppressed in capture
+    when (isPointerClickImpl event) do
+      tapped <- Element.closest (QuerySelector "main:not(.hover-enabled) .project") target
+      -- Let the focus scroll settle before starting the one-shot highlight
+      when (isJust tapped) $ void $ RAF.requestAnimationFrame \_ -> withIdleView \view ->
+        view.feedback.tap node
   on page (EventType "scroll") \_ -> withActive \handlers ->
     readBrowserSnapshot win >>= handlers.scrolled
   on graph dragstart Event.preventDefault

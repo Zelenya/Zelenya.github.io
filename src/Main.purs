@@ -31,8 +31,17 @@ renderNode node = do
   let
     info = describe node
     label = elem Span [ F.attr "textContent" info.label ] []
+    drawing = elem Span
+      [ F.class_ "drawing", F.attr "style" ("--strip: url(img/pics/" <> info.key <> ".png)") ]
+      []
+    artwork = case info.kind of
+      CareRoot -> [ drawing ]
+      Project _ -> [ drawing ]
+      Concept -> []
+      Contact -> []
+      Link _ -> []
     content caption =
-      [ elem Span [ F.class_ "mark", F.attr "aria-hidden" "true" ] []
+      [ elem Span [ F.class_ "mark", F.attr "aria-hidden" "true" ] artwork
       , elem Span [ F.class_ "label" ] ([ label ] <> caption)
       ]
     relationship = case info.mainParent of
