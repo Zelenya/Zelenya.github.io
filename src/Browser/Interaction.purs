@@ -457,7 +457,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
     care = whenFree unit \world _ ->
       if view.rearranged
       then do
-        change world original originalBounds "Original connections restored"
+        change world original originalBounds "Back to original connections"
         view.celebrateRestore
       else do
         seed <- randomSeed

@@ -376,7 +376,7 @@ createView (Page page) settings requested = runMaybeT do
   let
     { connections, bounds: nodeBounds, originalBounds } = drawing
     rearranged = connections /= original || nodeBounds /= originalBounds
-    action = if rearranged then "Restore original connections" else "Shuffle connections"
+    action = if rearranged then "Return to original connections" else "Shuffle connections"
     links = edges connections
     connectionElements = Array.zipWith (\{ line } edge -> { line, edge }) lines links
     changedConnections = Array.mapMaybe changedConnection connectionElements
