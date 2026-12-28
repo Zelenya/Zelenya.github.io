@@ -8,6 +8,7 @@ import Data.Int (toNumber)
 import Data.Maybe (fromMaybe)
 import Data.Nullable (null, notNull)
 import Effect (Effect)
+import Exploration.Play as Play
 import Graph.Connections (Connections, original)
 import Graph.Geometry (Distance(..), Position(..))
 import Graph.Layout (Branches, Canvas, Measured, branches, initialPositions)
@@ -20,27 +21,28 @@ import Hylograph.Transition.Tick (easeInQuad)
 import Random.LCG (Seed, lcgNext)
 
 arrange :: LayoutMode -> Seed -> Canvas -> Connections -> Array Measured -> Effect (Array Measured)
-arrange mode seed canvas connections measured = do
-  let
-    spacing = Pixels (branchSpacing canvas measured)
-    graph = branches connections
-    tryLayout candidateSeed = do
-      settled <- settle canvas graph spacing measured candidateSeed
-      pure $ placeGraph Fresh canvas graph spacing settled
-    findBestLayout tried candidateSeed best
-      | best.worst /= Clear && tried < 24 = do
-        result <- tryLayout candidateSeed
-        findBestLayout (tried + 1) (lcgNext candidateSeed) (betterLayout best result)
-      | otherwise = pure best.layout
-  case mode of
-    -- An edited graph can already have lines behind labels. Keep the user's
-    -- arrangement on small resizes as long as every node still fits.
-    Rebalance -> do
-      let
-        scaled = placeGraph Rebalance canvas graph spacing measured
-        rebuildAt = if connections == original then Ambiguous else NoRoom
-      if scaled.worst < rebuildAt then pure scaled.layout else findBestLayout 0 seed scaled
-    Fresh -> tryLayout seed >>= findBestLayout 1 (lcgNext seed)
+arrange mode seed canvas connections measured = case mode of
+  Fresh -> tryLayout seed >>= findBestLayout 1 (lcgNext seed)
+  -- Keep an edited layout on small resizes as long as every node still fits
+  Rebalance -> if scaled.worst < rebuildAt then pure scaled.layout else findBestLayout 0 seed scaled
+    where
+    scaled = placeGraph Rebalance canvas graph spacing measured
+    rebuildAt = if connections == original then Ambiguous else NoRoom
+  where
+  spacing = Pixels (branchSpacing canvas measured)
+  graph = branches connections
+  tryLayout candidateSeed = do
+    settled <- settle canvas graph spacing measured candidateSeed
+    let
+      result = placeGraph Fresh canvas graph spacing settled
+    pure $ if crowded result then result { worst = Crowded } else result
+  crowded result =
+    result.worst == Clear && connections == original && not (Play.hasRoom canvas result.layout)
+  findBestLayout tried candidateSeed best
+    | best.worst /= Clear && tried < 24 = do
+      result <- tryLayout candidateSeed
+      findBestLayout (tried + 1) (lcgNext candidateSeed) (betterLayout best result)
+    | otherwise = pure best.layout
 
 settle :: Canvas -> Branches -> Distance -> Array Measured -> Seed -> Effect (Array Measured)
 settle canvas graph (Pixels spacing) measured seed = do

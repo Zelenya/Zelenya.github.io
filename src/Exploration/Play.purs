@@ -1,18 +1,19 @@
-module Exploration.Play (Step, Route(..), steps, path) where
+module Exploration.Play (Step, Route(..), steps, path, hasRoom) where
 
 import Prelude
 
 import Data.Array as Array
 import Data.Foldable (foldl)
 import Data.Int (toNumber)
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Number (abs)
 import Data.Number.Format (toString)
 import Data.Time.Duration (Milliseconds(..))
 import Graph.Connections (Connections, parentOf)
 import Graph.Geometry (Distance(..), Position(..), axisGap, distanceBetween)
 import Graph.Layout (Canvas, Measured)
-import Graph.Model (Node(..))
+import Graph.Model (Node(..), findNode)
+import Graph.Placement (previewLanding)
 
 data Route = Bounce { from :: Measured, to :: Measured } | Flight Position Measured
 
@@ -33,8 +34,19 @@ steps connections = case attached JobHuntSimulator, attached JustDraw of
   roundTrip project = Array.cons (hop Play project 0.0 475.0) (finish project)
   finish project = [ hop project Play 475.0 660.0, hop Play Care 660.0 855.0 ]
 
+-- Check the same landing and curve that the first Play move will use
+hasRoom :: Canvas -> Array Measured -> Boolean
+hasRoom canvas bounds = fromMaybe false do
+  start <- findNode bounds JustDraw
+  end <- previewLanding canvas bounds
+  pure (plan canvas bounds (Flight start.bounds.marker end)).clear
+
 path :: Canvas -> Array Measured -> Route -> String
-path canvas bounds route = "M" <> point a <> "Q" <> point control <> " " <> point b
+path canvas bounds route = (plan canvas bounds route).path
+
+plan :: Canvas -> Array Measured -> Route -> { path :: String, clear :: Boolean }
+plan canvas bounds route =
+  { path: "M" <> point a <> "Q" <> point control <> " " <> point b, clear: best.cost == 0.0 }
   where
   bounce node
     | node == Care = 0.0
@@ -48,7 +60,7 @@ path canvas bounds route = "M" <> point a <> "Q" <> point control <> " " <> poin
     Bounce { from, to } ->
       { start: from.bounds.marker, end: to.bounds.marker, size: 6.5, lift: bounce to.node }
     Flight start to ->
-      { start, end, size: to.bounds.radius, lift: flightLift (distanceBetween start end) }
+      { start, end, size: to.bounds.radius + 2.0, lift: flightLift (distanceBetween start end) }
       where
       end = to.bounds.marker
   point p = toString p.x <> " " <> toString p.y
@@ -56,7 +68,8 @@ path canvas bounds route = "M" <> point a <> "Q" <> point control <> " " <> poin
 
   -- Sample the same quadratic we draw. Try short hops first, then bend around captions
   control = at (2.0 * best.bend) 0.5
-  best = foldl choose (score (-lift)) [ lift, 0.0, -24.0, 24.0, -60.0, 60.0 ]
+  best = foldl choose (score (-lift)) ([ lift, 0.0 ] <> bends)
+  bends = [ 12.0, 24.0, 36.0, 60.0, 84.0 ] >>= \height -> [ -height, height ]
   choose current bend
     | current.cost == 0.0 = current
     | otherwise = if candidate.cost < current.cost then candidate else current
@@ -69,9 +82,9 @@ path canvas bounds route = "M" <> point a <> "Q" <> point control <> " " <> poin
     x = a.x + (b.x - a.x) * t
     y = a.y + (b.y - a.y) * t
 
-  score bend = { bend, cost: foldl sample 0.0 (Array.range 1 15) }
+  score bend = { bend, cost: foldl sample 0.0 (Array.range 1 23) }
     where
-    sample cost i = cost + penalty (at bend (toNumber i / 16.0))
+    sample cost i = cost + penalty (at bend (toNumber i / 24.0))
 
   penalty p
     | min p.x (canvas.width - p.x) < size || min p.y (canvas.height - p.y) < size = 1000.0

@@ -515,23 +515,6 @@ main:not(.moving) .label { z-index: 1; }
 .art-connected:not(.art-explored) #art .signature { opacity: .62; pointer-events: auto; }
 .play-ready #art .signature { opacity: 1; pointer-events: auto; }
 
-/* Keep Care's measured label size while the invitation is visible */
-.play-ready .care .label > span { visibility: hidden; }
-.play-ready .care .label::after {
-  content: "Tap Care";
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  translate: -50% -50%;
-  white-space: nowrap;
-  color: var(--cream);
-  background: var(--navy);
-  padding: 3px;
-  border-radius: 7px;
-  font-weight: 750;
-  letter-spacing: -.035em;
-}
-
 .exploring-art #art.traced .mark, .exploring-play #play.traced .mark { box-shadow: none; }
 :is(.exploring-art, .exploring-play, .pencil) {
   li:not(.explored-node, :focus-visible, :has(:focus-visible), :hover) { opacity: .54; }

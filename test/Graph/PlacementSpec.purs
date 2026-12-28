@@ -13,7 +13,7 @@ import Data.Traversable (for)
 import Effect (Effect)
 import Effect.Console (log)
 import Graph.Connections (Connections, lineage, original, parentOf, reconnect)
-import Graph.Geometry (Distance(..), Position(..), axisGap, distanceBetween, nodeBounds)
+import Graph.Geometry (Distance(..), Position(..), axisGap, distanceBetween, intersects, nodeBounds)
 import Graph.Layout (Canvas, Measured, Viewport(..), branches, initialPositions)
 import Graph.Model (Node(..), describe)
 import Graph.Model as Model
@@ -30,25 +30,34 @@ runTests = do
   log "Branch placement preserves Care, separation and visible connections"
   quickCheckGen' 100 branchPlacement
   log "Reconnecting a branch keeps its neighbours still"
-  let
-    canvas = { width: 1000.0, height: 700.0, viewport: Desktop }
-    at node x y = do
-      let
-        label = { center: Position { x, y: y - 24.0 }, halfWidth: 32.0, halfHeight: 10.0 }
-      { node, bounds: nodeBounds (Position { x, y }) 7.0 label }
-    fixed = [ at Care 500.0 350.0, at Art 120.0 300.0 ]
-    start = fixed <> [ at Design 840.0 300.0, at StiltHouse 900.0 450.0 ]
-  quickCheck' 1 case reconnect original { child: Design, parent: Art } of
-    Nothing -> Failed "Design should be able to connect to Art"
-    Just next -> do
-      let
-        moved = moveBranch canvas next Design start
-      case map _.bounds.marker moved of
-        [ care, art, design, _ ]
-          | Array.take (Array.length fixed) moved == fixed -> distanceBetween design art
-            < distanceBetween design care
-            <?> "Design should sit closer to Art than Care"
-        _ -> Failed "Only Design and its branch should move"
+  withEdits [ link Design Art ] \graph -> do
+    let
+      start = fixed <> [ at Design 840.0 300.0, at StiltHouse 900.0 450.0 ]
+      moved = moveBranch canvas graph Design start
+    quickCheck' 1 case moved of
+      [ care, art, design, _ ]
+        | Array.take (Array.length fixed) moved == fixed ->
+          distance design art < distance design care <?> "Design should sit closer to Art than Care"
+      _ -> Failed "Only Design and its branch should move"
+
+  log "Just Draw lands as previewed, closer to Art and clear of its underline"
+  withEdits [ link JustDraw Art ] \graph -> do
+    let
+      pencil = at JustDraw 120.0 360.0
+      nearby = fixed <> [ at Play 120.0 420.0, pencil ]
+    quickCheck' 1 case moveBranch canvas graph JustDraw nearby of
+      [ _, art, play, draw ]
+        | Placement.previewLanding canvas nearby /= Just draw -> Failed "Preview and landing differ"
+        | distance draw pencil < Pixels 72.0 -> Failed "The pencil barely moved"
+        | distance draw art >= distance draw play -> Failed "The pencil stayed closer to Play"
+        | otherwise -> not (intersects 6.0 stroke caption) <?> "The stroke covers Art's underline"
+          where
+          stroke = { start: art.bounds.marker, end: draw.bounds.marker }
+          label@{ center: Position p } = art.bounds.label
+          caption =
+            label { center = Position (p { y = p.y + 3.5 }), halfHeight = label.halfHeight + 3.5 }
+      _ -> Failed "A marker disappeared during the move"
+
   log "Care shuffles two or three connections within four markers and keeps neighbours still"
   let
     -- These seeds leave room for a third move that would carry a fifth marker
@@ -75,10 +84,6 @@ runTests = do
     fresh layoutSeed graph = arrange Fresh layoutSeed phone graph (map measure Model.nodes)
     check graph = quickCheck' 1 <<< checkLayout phone graph Model.nodes false
     markers = map _.bounds.marker
-    link child parent = { child, parent }
-    withEdits edits run = case foldM reconnect original edits of
-      Nothing -> quickCheck' 1 (Failed "Invalid test reconnection")
-      Just graph -> run graph
     stable layoutSeed child parent layout = withEdits [ link child parent ] \graph -> do
       let
         moved = moveBranch phone graph child layout
@@ -102,6 +107,17 @@ runTests = do
     , link FunctionalProgramming Writing
     ]
     \graph -> fresh (mkSeed 2) graph >>= quickCheck' 1 <<< checkLayout phone graph Model.nodes true
+  where
+  canvas = { width: 1000.0, height: 700.0, viewport: Desktop }
+  fixed = [ at Care 500.0 350.0, at Art 120.0 300.0 ]
+  at node x y = { node, bounds: nodeBounds (Position { x, y }) 7.0 label }
+    where
+    label = { center: Position { x, y: y - 24.0 }, halfWidth: 32.0, halfHeight: 10.0 }
+  distance a b = distanceBetween a.bounds.marker b.bounds.marker
+  link child parent = { child, parent }
+  withEdits edits run = case foldM reconnect original edits of
+    Nothing -> quickCheck' 1 (Failed "Invalid test reconnection")
+    Just graph -> run graph
 
 checkShuffle :: Seed -> Canvas -> Array Measured -> Effect Unit
 checkShuffle seed canvas before = do
