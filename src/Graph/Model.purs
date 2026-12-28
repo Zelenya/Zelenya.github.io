@@ -126,13 +126,14 @@ describe = case _ of
   DevTo -> link "dev" "DEV.to" Writing "https://dev.to/zelenya"
   Teaching -> concept "teach" "Teaching" Care
   AlphabetBook -> project "book" "FP ABC Book" Teaching
-    "https://www.amazon.com/Functional-Alphabet-Book-ImpurePics/dp/B0BGMHKG1W"
+    "https://www.blurb.com/b/11263261-functional-alphabet-book"
   ImpurePics -> project "pics" "Impure Pics" Teaching "https://impurepics.com/"
   YouTube -> link "yt" "YouTube" ImpurePics "https://youtube.com/@impurepics"
   Jay -> node "contact" "Hello, I'm Jay" Contact Nothing
   Email -> link "email" "Email" Jay "mailto:zelenskyi.yevhenii@proton.me"
   LinkedIn -> link "li" "LinkedIn" Jay "https://www.linkedin.com/in/zelenya"
-  CV -> link "cv" "CV" Jay "https://drive.google.com/drive/folders/0B6eLHs-RKIAGQkN1czJnLUJGdms"
+  CV -> link "cv" "CV" Jay
+    "https://docs.google.com/document/d/1l5wLcIRV7BC4Pt6uJyvWjduUarnzZb0Kd0yAnD0i8uM/preview"
   where
   node key label kind mainParent = { key, label, kind, mainParent }
   concept key label parent = node key label Concept (Just parent)

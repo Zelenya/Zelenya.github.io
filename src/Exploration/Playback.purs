@@ -210,6 +210,7 @@ create view = do
 
   highlight name members paths enabled = do
     setClass canvas name enabled
+    view.restoreFeedback
     for_ (Array.mapMaybe view.itemFor members) \item -> setClass item "explored-node" enabled
     for_ (Array.mapMaybe view.lineFor members) \line -> setClass line "explored-edge" enabled
     for_ paths \path -> (if enabled then DOM.appendChild else DOM.removeChild) (Element.toNode path)

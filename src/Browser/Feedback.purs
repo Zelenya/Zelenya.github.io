@@ -19,6 +19,7 @@ import Random.LCG (Seed, randomSeed, unSeed)
 import Web.DOM.DOMTokenList as Token
 import Web.DOM.Element (Element)
 import Web.DOM.Element as Element
+import Web.DOM.ParentNode (QuerySelector(..))
 import Web.HTML.Window as Window
 
 foreign import isHiddenImpl :: Effect Boolean
@@ -38,7 +39,8 @@ type Feedback =
 create ::
   forall item.
   Window.Window ->
-  { connections :: Connections
+  { canvas :: Element
+  , connections :: Connections
   , elements :: Array { node :: Node, item :: Element, marker :: Element | item }
   , connectionElements :: Array { line :: Element, edge :: Connection }
   , seed :: Seed
@@ -80,7 +82,10 @@ create win config = do
     -- Measure the interval between starts, including time spent playing the drawing
     scheduleNext (Milliseconds elapsed) = unless reduced do
       hidden <- isHiddenImpl
-      unless hidden do
+      -- Scroll and focus can restore feedback while a scene is still active
+      busy <- Element.matches (QuerySelector ".moving, .exploring-art, .exploring-play, .pencil")
+        config.canvas
+      unless (hidden || busy) do
         first <- Ref.read config.firstIdle
         interval <-
           if first

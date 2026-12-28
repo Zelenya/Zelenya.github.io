@@ -4,7 +4,7 @@ import { parseHTML } from 'linkedom'
 import { main } from './output/Main/index.js'
 
 const title = 'Jay · Projects, interests, and skills'
-const description = 'Explore Jay’s projects in functional programming, design, drawing, and gardening: from Impure Pics and the FP ABC Book to Stilt House and Job Hunter Simulator.'
+const description = 'Explore Jay’s projects in functional programming, design, drawing, and gardening: from Impure Pics and the FP ABC Book to Stilt House and Job Hunt Simulator.'
 const home = 'https://zelenya.com/'
 
 const minify = !process.argv.includes('--dev')
@@ -65,6 +65,12 @@ const { window } = parseHTML(`<!doctype html>
 </html>`)
 globalThis.window = window
 main()
+
+// Embed the original masks, including their attribution, with the links
+for (const link of window.document.querySelectorAll('li.link')) {
+  const svg = readFileSync(`img/icons/${link.id}.svg`, 'base64')
+  link.querySelector('.icon').style.maskImage = `url(data:image/svg+xml;base64,${svg})`
+}
 
 rmSync('dist', { recursive: true, force: true })
 mkdirSync('dist')

@@ -517,7 +517,7 @@ main:not(.moving) .label { z-index: 1; }
 
 .exploring-art #art.traced .mark, .exploring-play #play.traced .mark { box-shadow: none; }
 :is(.exploring-art, .exploring-play, .pencil) {
-  li:not(.explored-node, :focus-visible, :has(:focus-visible), :hover) { opacity: .54; }
+  li:not(.explored-node, :focus-visible, :has(:focus-visible), :hover) { opacity: .60; }
   .explored-node { z-index: 5; }
   line:not(.explored-edge) { opacity: .25; }
   line.explored-edge { stroke: var(--pink); opacity: 1; stroke-width: 2.2px; }

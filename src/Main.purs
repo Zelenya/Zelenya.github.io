@@ -53,14 +53,12 @@ renderNode node = case info.kind of
   label = elem Span [ F.attr "textContent" info.label ] []
   drawing = elem Span
     [ F.class_ "drawing", F.attr "style" ("--strip: url(img/pics/" <> info.key <> ".webp)") ] []
-  icon = elem Span
-    [ F.class_ "icon", F.attr "style" ("mask-image: url(img/icons/" <> info.key <> ".svg)") ] []
   artwork = case info.kind of
     CareRoot -> [ drawing ]
     Project _ -> [ drawing ]
     Concept -> []
     Contact -> []
-    Link _ -> [ icon ]
+    Link _ -> [ elem Span [ F.class_ "icon" ] [] ]
   content caption =
     [ elem Span [ F.class_ "mark", F.attr "aria-hidden" "true" ] artwork
     , elem Span [ F.class_ "label" ] ([ label ] <> caption)
@@ -69,7 +67,9 @@ renderNode node = case info.kind of
     Just parent -> [ F.attr "aria-description" ("Connected to " <> (describe parent).label) ]
     Nothing -> []
   item kind attrs = elem Li ([ F.attr "id" info.key, F.class_ kind ] <> attrs)
-  linked kind url =
-    item kind [] [ elem Anchor ([ F.attr "href" url ] <> target <> relationship) (content []) ]
+  linked kind url = item kind []
+    [ elem Anchor ([ F.attr "href" url, F.attr "aria-label" info.label ] <> target <> relationship)
+        (content [])
+    ]
     where
     target = if node == Email then [] else [ F.attr "target" "_blank", F.attr "rel" "noopener" ]

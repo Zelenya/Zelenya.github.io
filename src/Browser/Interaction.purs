@@ -24,7 +24,7 @@ import Graph.Connections
 import Graph.Geometry (Distance(..), Offset, Position(..), distance)
 import Graph.History as History
 import Graph.Layout (Viewport(..))
-import Graph.Model (Node(Art, Care, JustDraw, Play), describe, nodeForKey)
+import Graph.Model (Node(Art, Care, Jay, JustDraw, Play), describe, nodeForKey)
 import Graph.Navigation (Arrow(..), FocusMove(..))
 import Graph.Placement (moveBranch, shuffle)
 import Hylograph.Transition.RAF as RAF
@@ -74,6 +74,7 @@ type Handlers =
   , scrolled :: BrowserSnapshot -> Effect Unit
   , cycle :: Node -> Direction -> Effect Boolean
   , activate :: Node -> Effect Unit
+  , tap :: Node -> Effect Unit
   , dismiss :: Effect Unit
   , travel :: History.Direction -> Effect Boolean
   , dispose :: Effect Unit
@@ -234,12 +235,11 @@ installListeners win canvas bindings = do
         Just node -> do
           withActive \handlers -> handlers.activate node
           -- A touch pointer leaves before click, and dragged clicks are suppressed in capture
-          when (isPointerClickImpl event) do
-            tapped <-
-              Element.closest (QuerySelector "main:not(.hover-enabled) :is(.project, .link)") target
+          when (isPointerClickImpl event && Array.notElem node [ Care, Art, Play, Jay ]) do
+            hovering <- Element.matches (QuerySelector ".hover-enabled") canvas
             -- Let the focus scroll settle before starting the one-shot highlight
-            when (isJust tapped) $ void $ RAF.requestAnimationFrame \_ -> withIdleView \view ->
-              view.feedback.tap node
+            unless hovering $ void $ RAF.requestAnimationFrame \_ -> withActive \handlers ->
+              handlers.tap node
     on page (EventType "scroll") \_ -> withActive \handlers ->
       readBrowserSnapshot win >>= handlers.scrolled
     on graph dragstart Event.preventDefault
@@ -318,6 +318,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
       , scrolled
       , cycle
       , activate
+      , tap: \node -> whenFree unit \_ _ -> view.feedback.tap node
       , dismiss: exploration.cancel
       , travel
       , dispose

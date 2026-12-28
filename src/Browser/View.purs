@@ -379,7 +379,7 @@ createView (Page page) settings requested = runMaybeT do
   prepare { win, area, initialScroll, drawing }
   where
   { viewport, reduced, seed, previousGraph } = settings
-  { canvas, elements, careButton, announce, lines, select } = page
+  { canvas, elements, careButton, announce, lines, select, firstIdle } = page
 
   -- Current and restore positions always share the same canvas and measurements
   layout area size = case requested of
@@ -409,7 +409,7 @@ createView (Page page) settings requested = runMaybeT do
     -- Both arrays follow the authored child order, even after a reconnection
     renderLines <- Array.zipWithA (prepareConnection environment endpoints) lines links
     feedback <- lift $ Feedback.create win
-      { connections, elements, connectionElements, seed, reduced, firstIdle: page.firstIdle }
+      { canvas, connections, elements, connectionElements, seed, reduced, firstIdle }
     lift do
       unless (reduced || isJust requested) $ prepareEntrance endpoints connectionElements
       setClass canvas "rearranged" rearranged
