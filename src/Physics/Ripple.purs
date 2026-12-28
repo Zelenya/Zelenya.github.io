@@ -1,4 +1,4 @@
-module Physics.Ripple (Source(..), Wave(..), Ring, sweep, advance, active, ring, displacement) where
+module Physics.Ripple (Source(..), Wave(..), Ring, sweep, advance, ring, envelope) where
 
 import Prelude
 
@@ -53,24 +53,18 @@ sweep source now from to = do
           Pixels magnitude = Geometry.distance normal
           amount = force * (1.0 - 0.66 * smoothstep (min 1.0 (gap / range)))
         Geometry.scale (amount / magnitude) normal
-  if travel < minTravel
-  then \_ _ wave -> wave
-  else \point radius -> do
-    let
-      range = reach + radius
-    case _ of
+    respond point radius wave = case wave of
       Ready -> encounter point range
-      wave@(Passing _ _) -> wave
+      Passing _ _ -> wave
       -- A single sample can cross the entire dot after pausing outside it
       Latched
-        | Geometry.distanceBetween from point > Pixels (range + 20.0) -> encounter point range
-        | Geometry.distanceBetween to point > Pixels (range + 20.0) -> Ready
+        | outside from -> encounter point range
+        | outside to -> Ready
         | otherwise -> Latched
-
-active :: Wave -> Boolean
-active wave
-  | Passing _ _ <- wave = true
-  | otherwise = false
+      where
+      range = reach + radius
+      outside p = Geometry.distanceBetween p point > Pixels (range + 20.0)
+  if travel < minTravel then \_ _ wave -> wave else respond
 
 advance :: forall r. Milliseconds -> { wave :: Wave | r } -> { wave :: Wave | r }
 advance (Milliseconds now) body
@@ -92,11 +86,3 @@ ring (Milliseconds now) wave
     approachOpacity = 0.4 / pow 0.8 1.3
     fade = min 1.0 (f * 5.0) * pow (1.0 - f) 1.3
   | otherwise = Nothing
-
-displacement :: Milliseconds -> Milliseconds -> Offset -> { marker :: Offset, label :: Offset }
-displacement (Milliseconds now) (Milliseconds began) vector = do
-  let
-    age = now - began
-  { marker: Geometry.scale (envelope age) vector
-  , label: Geometry.scale (0.55 * envelope (age - 45.0)) vector
-  }

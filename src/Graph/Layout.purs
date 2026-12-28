@@ -34,37 +34,33 @@ inContactGroup :: Branches -> Node -> Boolean
 inContactGroup graph node = node == Jay || graph.parent node == Just Jay
 
 contactRegion :: Number -> { greeting :: Number, bottom :: Number }
-contactRegion height = do
-  let
-    bottom = height * 0.13
-  { greeting: bottom * 0.36, bottom }
+contactRegion height = { greeting: bottom * 0.36, bottom }
+  where
+  bottom = height * 0.13
 
 regionFor :: Canvas -> Branches -> Node -> Contain.Region
-regionFor { viewport, width, height } graph node = do
-  let
-    strip top = Contain.rectangle 0.0 top width
-    { greeting, bottom } = contactRegion height
-  case viewport of
-    Desktop -> strip 0.0 height
-    Mobile
-      | node == Jay -> strip 0.0 bottom
-      | inContactGroup graph node -> strip greeting bottom
-      | otherwise -> strip bottom height
+regionFor { viewport, width, height } graph node = case viewport of
+  Desktop -> strip 0.0 height
+  Mobile
+    | node == Jay -> strip 0.0 bottom
+    | inContactGroup graph node -> strip greeting bottom
+    | otherwise -> strip bottom height
+  where
+  strip top = Contain.rectangle 0.0 top width
+  { greeting, bottom } = contactRegion height
 
 -- All seeds and placement passes share the same tree
 type Branches = { parent :: Node -> Maybe Node, size :: Node -> Int, path :: Node -> Array Node }
 
 branches :: Connections -> Branches
-branches connections = do
-  let
-    paths = map (lineage connections) nodes
-    entry node path = { node, path, count: Array.length (Array.filter (Array.elem node) paths) }
-    tree = Array.zipWith entry nodes paths
-    lookup = findNode tree
-  { parent: parentOf connections
-  , size: maybe 0 _.count <<< lookup
-  , path: maybe [] _.path <<< lookup
-  }
+branches connections = { parent: parentOf connections, size, path }
+  where
+  size = maybe 0 _.count <<< lookup
+  path = maybe [] _.path <<< lookup
+  paths = map (lineage connections) nodes
+  entry node trail =
+    { node, path: trail, count: Array.length (Array.filter (Array.elem node) paths) }
+  lookup = findNode (Array.zipWith entry nodes paths)
 
 -- Start the largest branches opposite each other on the long axis
 initialPositions :: Seed -> Canvas -> Branches -> Array { node :: Node, marker :: Position }
@@ -73,7 +69,6 @@ initialPositions seed { width, height, viewport } graph =
   where
   { order, next } = seededOrder seed nodes
   sample = (\s -> toNumber (unSeed s) / toNumber lcgM) <$> (get <* modify_ lcgNext)
-  skewRange = 0.8
   centered range = (\n -> (n - 0.5) * range) <$> sample
   choose a b = (\n -> if n < 0.5 then a else b) <$> sample
   { tilt, handedness, rotation, contactOffset, firstSkew, secondSkew, contactDepth } =
@@ -82,8 +77,8 @@ initialPositions seed { width, height, viewport } graph =
       handedness <- choose 1.0 (-1.0)
       rotation <- choose 0.0 pi
       contactOffset <- (\n -> 0.30 + 0.07 * n) <$> sample
-      firstSkew <- centered skewRange
-      secondSkew <- centered skewRange
+      firstSkew <- centered 0.8
+      secondSkew <- centered 0.8
       contactDepth <- (\n -> 0.78 + 0.08 * n) <$> sample
       in { tilt, handedness, rotation, contactOffset, firstSkew, secondSkew, contactDepth }
   longAxis = if height > width then pi / 2.0 else 0.0
@@ -118,7 +113,7 @@ initialPositions seed { width, height, viewport } graph =
     placeChild angle child = placeBranch child point angle
       where
       Offset ray = unitVector angle
-      reach = if isDominantBranch child then dominantReach else 1.0
+      reach = if isDominantBranch child then 0.45 else 1.0
       point = Position
         { x: p.x + reach * horizontalReach * ray.x, y: p.y + reach * verticalReach * ray.y }
   center = Position { x: width / 2.0, y: height / 2.0 }
@@ -127,10 +122,8 @@ initialPositions seed { width, height, viewport } graph =
   bySize a b = compare (graph.size b) (graph.size a) <> compare (b == Art) (a == Art)
   children parent
     | graph.size parent == 1 = []
-    | otherwise =
-      Array.sortBy bySize $ Array.filter (\node -> graph.parent node == Just parent) order
+    | otherwise = Array.sortBy bySize $ Array.filter (graph.parent >>> eq (Just parent)) order
   -- Leave room for the outer links to keep growing away from Care
   horizontalReach = width * 0.12
   verticalReach = height * if viewport == Mobile then 0.14 else 0.12
-  dominantReach = 0.45
   branchSpread fraction = fraction * 0.75 * pi

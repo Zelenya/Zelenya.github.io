@@ -18,7 +18,7 @@ import Prelude
 
 import Control.Alternative (guard)
 import Data.Array as Array
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), maybe)
 import Data.Traversable (mapAccumL)
 import Graph.Model (Connection, Node, alternativeParents, describe, nodes)
 import Random.LCG (Seed, lcgNext, unSeed)
@@ -31,19 +31,15 @@ original :: Connections
 original = Connections []
 
 parentOf :: Connections -> Node -> Maybe Node
-parentOf (Connections changes) node = case Array.find (\c -> c.child == node) changes of
-  Just change -> Just change.parent
+parentOf (Connections changes) node = case Array.find (_.child >>> eq node) changes of
+  Just edge -> Just edge.parent
   Nothing -> (describe node).mainParent
 
 edges :: Connections -> Array Connection
-edges graph = Array.mapMaybe edge nodes
-  where
-  edge child = parentOf graph child <#> \parent -> { child, parent }
+edges graph = Array.mapMaybe (\child -> { child, parent: _ } <$> parentOf graph child) nodes
 
 lineage :: Connections -> Node -> Array Node
-lineage connections node = Array.cons node case parentOf connections node of
-  Nothing -> []
-  Just parent -> lineage connections parent
+lineage graph node = Array.cons node (maybe [] (lineage graph) (parentOf graph node))
 
 belongsToBranch :: Connections -> Node -> Node -> Boolean
 belongsToBranch connections root node = Array.elem root (lineage connections node)
@@ -58,37 +54,33 @@ availableParents connections child = Array.filter allowed (possibleParents child
   allowed parent = current /= Just parent && not (belongsToBranch connections child parent)
 
 reconnect :: Connections -> Connection -> Maybe Connections
-reconnect connections@(Connections changes) edge@{ child, parent }
-  | not (Array.elem parent (availableParents connections child)) = Nothing
-  | otherwise = do
-    let
-      remaining = Array.filter (\c -> c.child /= child) changes
-    Just
-      $ Connections
-      $ if (describe child).mainParent == Just parent then remaining else Array.cons edge remaining
+reconnect graph@(Connections changes) edge@{ child, parent } = do
+  guard (Array.elem parent (availableParents graph child))
+  pure (Connections next)
+  where
+  next = if (describe child).mainParent == Just parent then rest else Array.cons edge rest
+  rest = Array.filter (\c -> c.child /= child) changes
 
 -- A node with no grandchildren is a leaf or a parent of leaves
 shuffleCandidates :: Array Connection
 shuffleCandidates = do
-  let
-    authored = edges original
-    grandparents = Array.mapMaybe (parentOf original <<< _.parent) authored
   { child } <- authored
-  guard (not (Array.elem child grandparents))
+  guard (Array.notElem child grandparents)
   availableParents original child <#> \parent -> { child, parent }
+  where
+  authored = edges original
+  grandparents = Array.mapMaybe (parentOf original <<< _.parent) authored
 
 seededOrder :: forall a. Seed -> Array a -> { order :: Array a, next :: Seed }
-seededOrder seed items = do
-  let
-    rank current item = { accum: lcgNext current, value: { item, rank: current } }
-    { value, accum } = mapAccumL rank seed items
-  { order: map _.item (Array.sortWith _.rank value), next: accum }
+seededOrder seed items = { order: map _.item (Array.sortWith _.rank value), next: accum }
+  where
+  rank current item = { accum: lcgNext current, value: { item, rank: current } }
+  { value, accum } = mapAccumL rank seed items
 
 shuffleOptions :: Seed -> { count :: Int, candidates :: Array Connection }
-shuffleOptions seed = do
-  let
-    { order, next } = seededOrder seed shuffleCandidates
-  { count: 2 + unSeed next `mod` 2, candidates: order }
+shuffleOptions seed = { count: 2 + unSeed next `mod` 2, candidates: order }
+  where
+  { order, next } = seededOrder seed shuffleCandidates
 
 data Direction = Previous | Next
 

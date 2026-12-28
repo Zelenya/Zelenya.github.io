@@ -8,7 +8,7 @@ import Data.Int (toNumber)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Nullable (null, notNull)
 import Effect (Effect)
-import Exploration.Play as Play
+import Exploration.Paths as Paths
 import Graph.Connections (Connections, original)
 import Graph.Geometry (Distance(..), Position(..))
 import Graph.Layout (Branches, Canvas, Measured, branches, initialPositions)
@@ -38,7 +38,7 @@ arrange mode seed canvas connections measured = case mode of
       result = placeCandidate previous canvas graph spacing settled
     pure $ if crowded result then result { worst = Crowded } else result
   crowded result =
-    result.worst == Clear && connections == original && not (Play.hasRoom canvas result.layout)
+    result.worst == Clear && connections == original && not (Paths.hasRoom canvas result.layout)
   findBestLayout tried candidateSeed best
     | best.worst /= Clear && tried < 24 = do
       result <- tryLayout (Just best) candidateSeed
@@ -50,11 +50,10 @@ settle canvas graph (Pixels spacing) measured seed = do
   random <- Random.lcg
   let
     initial = initialPositions seed canvas graph
-    particle { node, bounds } = do
-      let
-        Position p = fromMaybe bounds.marker $ _.marker <$> findNode initial node
-        pin = if node == Care || node == Jay then notNull else const null
-      { x: p.x, y: p.y, vx: 0.0, vy: 0.0, fx: pin p.x, fy: pin p.y, node, bounds }
+    particle { node, bounds } = { x, y, vx: 0.0, vy: 0.0, fx: pin x, fy: pin y, node, bounds }
+      where
+      Position { x, y } = fromMaybe bounds.marker $ _.marker <$> findNode initial node
+      pin = if node == Care || node == Jay then notNull else const null
     -- The forces update this private array in place.
     particles = map particle measured
     charge =
@@ -64,8 +63,6 @@ settle canvas graph (Pixels spacing) measured seed = do
     steps = 10
     settled p = { node: p.node, bounds: p.bounds { marker = Position { x: p.x, y: p.y } } }
   for_ (Array.range steps 1) \step -> do
-    let
-      alpha = easeInQuad (toNumber step / toNumber steps)
-    ManyBody.apply repel alpha
+    ManyBody.apply repel (easeInQuad (toNumber step / toNumber steps))
     Tick.integrate 0.55 particles
   pure $ map settled particles

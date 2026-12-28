@@ -2,10 +2,10 @@ module Browser.Interaction (start) where
 
 import Prelude
 
-import Browser.Feedback (setClass)
-import Browser.Gesture (GrabTarget(..), Intent(..), Press)
+import Browser.Gesture (Input(..), Intent(..), Press)
 import Browser.Gesture as Gesture
-import Browser.Startup as Startup
+import Browser.Page (Page, bindPage, setClass)
+import Browser.Page as Page
 import Browser.View as View
 import Control.Alt ((<|>))
 import Data.Array as Array
@@ -14,10 +14,10 @@ import Data.Function.Uncurried (Fn2, runFn2)
 import Data.Int as Int
 import Data.Maybe (Maybe(..), isJust, maybe)
 import Data.Time.Duration (Milliseconds(..))
-import Data.Traversable (for, traverse)
+import Data.Traversable (traverse)
 import Effect (Effect)
 import Effect.Ref as Ref
-import Effect.Uncurried (EffectFn2, mkEffectFn2, runEffectFn2)
+import Effect.Uncurried (EffectFn1, EffectFn2, mkEffectFn1, mkEffectFn2, runEffectFn2)
 import Exploration.Playback as Playback
 import Graph.Connections
   (Direction(..), availableParents, cycleParent, original, parentOf, reconnect)
@@ -30,12 +30,10 @@ import Graph.Placement (moveBranch, shuffle)
 import Hylograph.Transition.RAF as RAF
 import Physics.Magnet as Magnet
 import Physics.Simulation as Sim
-import Physics.Spacing as Spacing
+import Physics.Spacing (Located)
 import Random.LCG (randomSeed)
-import Web.DOM.Element (Element)
 import Web.DOM.Element as Element
 import Web.DOM.ParentNode (QuerySelector(..), querySelector)
-import Web.Event.Event (EventType(..))
 import Web.Event.Event as Event
 import Web.Event.EventTarget as Target
 import Web.HTML (window)
@@ -57,21 +55,25 @@ type Update = { drawing :: View.Drawing, world :: Sim.World, departure :: Maybe 
 
 type ControllerConfig =
   { window :: Window.Window
+  , document :: Document.HTMLDocument
   , suppressClick :: Ref.Ref Boolean
   , history :: Ref.Ref (History.History View.Drawing)
   , redraw :: Update -> Effect Unit
   , previous :: Maybe Update
-  , view :: View.View
+  }
+
+type PointerHandlers =
+  { down :: Node -> Press -> Effect Boolean
+  , move :: Pointer.PointerEvent -> Position -> BrowserSnapshot -> Effect Unit
+  , finish :: InteractionEnd -> Maybe Pointer.PointerId -> RAF.Timestamp -> Effect Unit
+  , scrolled :: BrowserSnapshot -> Effect Unit
+  , leave :: Effect Unit
   }
 
 type Handlers =
   { view :: View.View
-  , down :: Node -> Press -> Effect Boolean
+  , pointer :: PointerHandlers
   , whenIdle :: (View.View -> Effect Unit) -> Effect Unit
-  , clearPreviousPointer :: Effect Unit
-  , move :: Pointer.PointerEvent -> Position -> BrowserSnapshot -> Effect Unit
-  , finish :: InteractionEnd -> Maybe Pointer.PointerId -> RAF.Timestamp -> Effect Unit
-  , scrolled :: BrowserSnapshot -> Effect Unit
   , cycle :: Node -> Direction -> Effect Boolean
   , activate :: Node -> Effect Unit
   , tap :: Node -> Effect Unit
@@ -80,154 +82,157 @@ type Handlers =
   , dispose :: Effect Unit
   }
 
-foreign import observeSwipeImpl :: EffectFn2 Element (EffectFn2 Offset Offset Unit) Unit
+type Settings = { mobile :: Boolean, reduced :: Boolean }
+
+foreign import observeImpl :: EffectFn2 Element.Element (EffectFn1 Settings Unit) Unit
+foreign import observeSwipeImpl :: EffectFn2 Element.Element (EffectFn2 Offset Offset Unit) Unit
 foreign import supportsHoverImpl :: Effect Boolean
 foreign import isPointerClickImpl :: Event.Event -> Boolean
 foreign import samePointerImpl :: Fn2 Pointer.PointerId Pointer.PointerId Boolean
-
-samePointer :: Pointer.PointerId -> Pointer.PointerId -> Boolean
-samePointer first second = runFn2 samePointerImpl first second
 
 data InteractionEnd = Released | Cancelled
   derive (Eq)
 
 data PressOrigin = FromIdle | DuringSettling
 
-type DraggedBranch = { node :: Node, availableParents :: Array Node }
-
 type ActiveDrag =
-  { branch :: DraggedBranch
+  { branch :: Magnet.Branch
   , press :: Press
   , movement :: Gesture.Drag
   , drawn :: Position
-  , preview :: Maybe Spacing.ConnectionPreview
+  , preview :: Maybe Magnet.Preview
   }
 
 data Phase = Free | Pressed Node Press PressOrigin | Dragging ActiveDrag
 
-readBrowserSnapshot :: Window.Window -> Effect BrowserSnapshot
-readBrowserSnapshot win = ado
+type DragFrame =
+  { pose :: Sim.World
+  , target :: Maybe Magnet.Preview
+  , items :: Array Located
+  , step :: Gesture.Step
+  }
+
+readSnapshot :: Window.Window -> Effect BrowserSnapshot
+readSnapshot win = ado
   now <- RAF.performanceNow
   height <- Window.innerHeight win
   scrollY <- Pixels <$> Window.scrollY win
   in { now, height: Pixels $ Int.toNumber height, scrollY }
+
+isTouch :: Pointer.PointerEvent -> Boolean
+isTouch event = case Pointer.pointerType event of
+  Pointer.Touch -> true
+  Pointer.Mouse -> false
+  Pointer.Pen -> false
 
 start :: Effect Unit
 start = do
   win <- window
   doc <- Window.document win
   canvas <- querySelector (QuerySelector "main") (Document.toParentNode doc)
-  for_ canvas \element -> View.bindPage element >>= flip for_ (installListeners win element)
+  for_ canvas \element -> bindPage element >>= flip for_ (installListeners win doc)
 
-installListeners :: Window.Window -> Element -> View.Page -> Effect Unit
-installListeners win canvas bindings = do
-  doc <- Window.document win
+installListeners :: Window.Window -> Document.HTMLDocument -> Page -> Effect Unit
+installListeners win doc bindings = do
   seed <- randomSeed
   activeHandlers <- Ref.new Nothing
   history <- Ref.new History.empty
   -- A resize can replace the controller before the click arrives
   suppressClick <- Ref.new false
-  listen { doc, seed, activeHandlers, history, suppressClick }
+  listen seed activeHandlers history suppressClick
   where
+  { canvas } = Page.bindings bindings
+  touchTarget target = do
+    marker <- Element.closest (QuerySelector ".mark") target
+    pure (if isJust marker then TouchMarker else TouchLabel)
   page = Window.toEventTarget win
   graph = Element.toEventTarget canvas
   on target kind handle = do
     listener <- Target.eventListener handle
     Target.addEventListener kind listener false target
-  targetElement event = Event.target event >>= Element.fromEventTarget
+  targetElement = Event.target >=> Element.fromEventTarget
   nodeForElement target = do
-    key <- Element.closest (QuerySelector "li") target >>= traverse Element.id
+    key <- Element.closest (QuerySelector "main li") target >>= traverse Element.id
     pure (key >>= nodeForKey)
   withEventNode event action = for_ (targetElement event) \target ->
     nodeForElement target >>= flip for_ (action target)
-  highlightHoveredNode view target = nodeForElement target >>= case _ of
-    Nothing -> view.restoreFeedback
-    Just node -> view.feedback.highlightPath (Just node)
+  highlightHoveredNode view target =
+    nodeForElement target >>= maybe view.restoreFeedback (view.feedback.highlightPath <<< Just)
 
-  listen { doc, seed, activeHandlers, history, suppressClick } = do
-    Startup.observe canvas \settings -> rebuild settings Nothing
+  listen seed activeHandlers history suppressClick = do
+    runEffectFn2 observeImpl canvas $ mkEffectFn1 \settings -> rebuild settings Nothing
     runEffectFn2 observeSwipeImpl canvas $ mkEffectFn2 \first second -> withActive \handlers ->
       when (handlers.view.environment.viewport == Mobile) do
         for_ (Gesture.swipeDirection first second) (void <<< handlers.travel)
     onPointer graph PointerEvents.pointerdown \handlers e position snapshot -> do
       let
-        extraTouch = Gesture.isTouch (Pointer.pointerType e) && not (Pointer.isPrimary e)
+        touch = isTouch e
+        extraTouch = touch && not (Pointer.isPrimary e)
       when (extraTouch && handlers.view.environment.viewport == Mobile) do
-        handlers.finish Cancelled Nothing snapshot.now
+        handlers.pointer.finish Cancelled Nothing snapshot.now
         Ref.write true suppressClick
       when (Pointer.isPrimary e && Mouse.button (Pointer.toMouseEvent e) == 0) do
         withEventNode (Pointer.toEvent e) \target node -> do
-          marker <- Element.closest (QuerySelector ".mark") target
+          input <- if touch then touchTarget target else pure MouseOrPen
           let
-            press =
-              { pointerId: Pointer.pointerId e
-              , input: Pointer.pointerType e
-              , target: if isJust marker then Marker else Label
-              , start: position
-              , startScrollY: snapshot.scrollY
-              }
-          accepted <- handlers.down node press
-          when accepted $ setPointerCapture press.pointerId target
-    onPointer page PointerEvents.pointermove _.move
+            id = Pointer.pointerId e
+          accepted <-
+            handlers.pointer.down node { id, input, start: position, scrollY: snapshot.scrollY }
+          when accepted $ setPointerCapture id target
+    onPointer page PointerEvents.pointermove _.pointer.move
     on graph PointerEvents.pointerover \event -> for_ (Pointer.fromEvent event) \e -> do
       supportsHover <- supportsHoverImpl
       let
-        hoverEnabled = supportsHover && not (Gesture.isTouch (Pointer.pointerType e))
+        hoverEnabled = supportsHover && not (isTouch e)
       setClass canvas "hover-enabled" hoverEnabled
       when hoverEnabled $ withIdleView \view ->
         for_ (targetElement event) (highlightHoveredNode view)
     on graph PointerEvents.pointerleave \_ -> do
-      withActive _.clearPreviousPointer
+      withActive _.pointer.leave
       setClass canvas "hover-enabled" false
       withIdleView _.restoreFeedback
     on graph focusin \_ -> do
       withIdleView _.restoreFeedback
       withActive _.view.revealFocus
     on graph focusout \_ -> withIdleView _.restoreFeedback
-    on (Document.toEventTarget doc) (EventType "visibilitychange") \_ -> do
+    on (Document.toEventTarget doc) (Event.EventType "visibilitychange") \_ -> do
       cancelInteraction Nothing
       withIdleView _.restoreFeedback
     onPointer page PointerEvents.pointerup \handlers e position snapshot -> do
-      handlers.move e position snapshot
-      handlers.finish Released (Just (Pointer.pointerId e)) snapshot.now
+      handlers.pointer.move e position snapshot
+      handlers.pointer.finish Released (Just (Pointer.pointerId e)) snapshot.now
     for_ [ PointerEvents.pointercancel, PointerEvents.lostpointercapture ] \kind ->
       on page kind \event -> for_ (Pointer.fromEvent event) \e ->
         cancelInteraction $ Just $ Pointer.pointerId e
     on page blur \_ -> cancelInteraction Nothing
-    on page keydown \event -> for_ (Keyboard.fromEvent event) \e -> do
-      when (Keyboard.key e == "Escape") do
-        cancelInteraction Nothing
-        withActive _.dismiss
+    on page keydown \event -> for_ (Keyboard.fromEvent event) \e -> withActive \h -> do
       let
-        shortcut = Keyboard.key e == "z" || Keyboard.key e == "Z"
-        modified = Keyboard.ctrlKey e /= Keyboard.metaKey e
-      when (shortcut && modified && not (Keyboard.altKey e || Keyboard.isComposing e)) do
-        for_ (targetElement event) \target -> do
+        key = Keyboard.key e
+        shift = Keyboard.shiftKey e
+        ctrl = Keyboard.ctrlKey e
+        meta = Keyboard.metaKey e
+        prevent = Event.preventDefault event
+        consume action = action >>= flip when prevent
+      when (key == "Escape") $ cancelInteraction Nothing *> h.dismiss
+      unless (Keyboard.altKey e || Keyboard.isComposing e) do
+        when (ctrl /= meta && (key == "z" || key == "Z")) $ for_ (targetElement event) \target -> do
           editor <- Element.closest
             (QuerySelector "input, textarea, select, [contenteditable], [role=textbox]") target
-          unless (isJust editor) $ withActive \handlers -> do
-            let
-              direction = if Keyboard.shiftKey e then History.Redo else History.Undo
-            changed <- handlers.travel direction
-            when changed $ Event.preventDefault event
-    on graph keydown \event -> for_ (Keyboard.fromEvent event) \e -> unless
-        (Keyboard.metaKey e || Keyboard.altKey e || Keyboard.ctrlKey e || Keyboard.isComposing e)
-      $ withEventNode event \_ node -> withActive \handlers -> do
+          unless (isJust editor) $ consume (h.travel (if shift then History.Redo else History.Undo))
+        unless (ctrl || meta) $ withEventNode event \_ node -> do
           let
-            move direction = Event.preventDefault event *> handlers.view.moveFocus node direction
-            cycle step = handlers.cycle node step >>= flip when (Event.preventDefault event)
-          case Keyboard.key e, Keyboard.shiftKey e of
+            move direction = prevent *> h.view.moveFocus node direction
+          case key, shift of
             "ArrowLeft", false -> move (Towards Left)
             "ArrowRight", false -> move (Towards Right)
             "ArrowUp", false -> move (Towards Up)
             "ArrowDown", false -> move (Towards Down)
             "Home", false -> move Home
-            key, false
-              | (node == Art || node == Play) && (key == " " || key == "Enter") -> do
-                Event.preventDefault event
-                unless (Keyboard.repeat e) (handlers.activate node)
-            "ArrowLeft", true -> cycle Previous
-            "ArrowRight", true -> cycle Next
+            "ArrowLeft", true -> consume (h.cycle node Previous)
+            "ArrowRight", true -> consume (h.cycle node Next)
+            _, false
+              | (node == Art || node == Play) && (key == " " || key == "Enter") ->
+                prevent *> unless (Keyboard.repeat e) (h.activate node)
             _, _ -> pure unit
     on graph click \event -> for_ (targetElement event) \target ->
       nodeForElement target >>= case _ of
@@ -240,8 +245,8 @@ installListeners win canvas bindings = do
             -- Let the focus scroll settle before starting the one-shot highlight
             unless hovering $ void $ RAF.requestAnimationFrame \_ -> withActive \handlers ->
               handlers.tap node
-    on page (EventType "scroll") \_ -> withActive \handlers ->
-      readBrowserSnapshot win >>= handlers.scrolled
+    on page (Event.EventType "scroll") \_ -> withActive \handlers ->
+      readSnapshot win >>= handlers.pointer.scrolled
     on graph dragstart Event.preventDefault
     suppress <- Target.eventListener \event -> when (isPointerClickImpl event) do
       blocked <- Ref.modify' (\previous -> { state: false, value: previous }) suppressClick
@@ -253,17 +258,19 @@ installListeners win canvas bindings = do
     withActive action = Ref.read activeHandlers >>= flip for_ action
     withIdleView action = withActive \handlers -> handlers.whenIdle action
     cancelInteraction id = withActive \handlers ->
-      RAF.performanceNow >>= handlers.finish Cancelled id
+      RAF.performanceNow >>= handlers.pointer.finish Cancelled id
 
+    rebuild :: Settings -> Maybe Update -> Effect Unit
     rebuild settings@{ mobile, reduced } update = do
       prior <- Ref.read activeHandlers
       for_ prior _.dispose
       let
         requested = (_.drawing <$> update) <|> (_.view.drawing <$> prior)
         previousGraph = maybe original _.view.drawing.connections prior
-      measured <- View.createView bindings { viewport, reduced, seed, previousGraph } requested
-      handlers <- for measured \view ->
-        createHandlers { window: win, suppressClick, history, redraw, previous: update, view }
+      measured <- View.createView win bindings { viewport, reduced, seed, previousGraph } requested
+      let
+        config = { window: win, document: doc, history, suppressClick, redraw, previous: update }
+      handlers <- traverse (createHandlers config) measured
       Ref.write handlers activeHandlers
       setClass canvas "interactive" (isJust handlers)
       for_ handlers _.view.revealFocus
@@ -273,56 +280,44 @@ installListeners win canvas bindings = do
 
     onPointer target kind handle = on target kind \event -> for_ (Pointer.fromEvent event) \e ->
       withActive \handlers -> do
-        snapshot <- readBrowserSnapshot win
+        snapshot <- readSnapshot win
         let
           mouse = Pointer.toMouseEvent e
           position = Position
             { x: Int.toNumber (Mouse.clientX mouse), y: Int.toNumber (Mouse.clientY mouse) }
         handle handlers e position snapshot
 
-createHandlers :: ControllerConfig -> Effect Handlers
-createHandlers { window: win, suppressClick, history, redraw, previous, view } = do
-  exploration <- Playback.create view
+createHandlers :: ControllerConfig -> View.View -> Effect Handlers
+createHandlers { window: win, document: doc, history, suppressClick, redraw, previous } view = do
+  exploration <- Playback.create win (Document.toDocument doc) view
   previousPointer <- Ref.new Nothing
   state <- Ref.new idle
   pendingFrame <- Ref.new Nothing
-  initialize { exploration, previousPointer, state, pendingFrame }
+  initialize exploration previousPointer state pendingFrame
   where
   layout@{ connections, originalBounds } = view.drawing
+  { canvas, announce } = Page.bindings view.page
   environment = view.environment
   home = Sim.prepare environment layout.bounds
   idle = { phase: Free, world: home }
 
-  initialize { exploration, previousPointer, state, pendingFrame } = do
+  initialize exploration previousPointer state pendingFrame = do
     case previous of
-      Nothing -> reset
       Just { world: source, departure }
-        | environment.reduced -> reset
-        | otherwise -> do
+        | not environment.reduced -> do
           now <- RAF.performanceNow
           let
-            fixed = JustDraw <$ departure
-            world = Sim.retarget { previous: source, destination: home, fixed }
+            world = Sim.retarget source home (JustDraw <$ departure)
           view.beginReturn
           render Free (Sim.startSettling (Milliseconds now) world)
           requestFrame
+      _ -> reset
     for_ (previous >>= _.departure) exploration.fly
-    pure
-      { view
-      , down
-      , whenIdle
-      , clearPreviousPointer
-      , move
-      , finish
-      , scrolled
-      , cycle
-      , activate
-      , tap: \node -> whenFree unit \_ -> view.feedback.tap node
-      , dismiss: exploration.cancel
-      , travel
-      , dispose
-      }
+    pure { view, pointer, whenIdle, cycle, activate, tap, dismiss, travel, dispose }
     where
+    pointer = { down, move, finish, scrolled, leave: clearPreviousPointer }
+    dismiss = exploration.cancel
+    tap node = whenFree unit \_ -> view.feedback.tap node
     cancelFrame = do
       Ref.read pendingFrame >>= flip for_ RAF.cancelAnimationFrame
       Ref.write Nothing pendingFrame
@@ -331,7 +326,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
       unless (isJust scheduled) do
         id <- RAF.requestAnimationFrame \_ -> do
           Ref.write Nothing pendingFrame
-          readBrowserSnapshot win >>= tick
+          readSnapshot win >>= tick
         Ref.write (Just id) pendingFrame
     clearPreviousPointer = Ref.write Nothing previousPointer
     reset = do
@@ -347,20 +342,19 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
 
     hover world event point { now, scrollY } =
       when (moves && hovering && mouseLike && not environment.reduced) do
-        let
-          local = view.localPoint point scrollY
-        lastPoint <- Ref.read previousPointer
-        Ref.write (Just local) previousPointer
+        lastPoint <- Ref.modify' (\old -> { state: Just local, value: old }) previousPointer
         for_ lastPoint \from -> do
           let
             next = Sim.hover world (Milliseconds now) from local
           save Free next
           when (Sim.animating next) requestFrame
       where
+      local = view.localPoint point scrollY
       moves = Event.type_ (Pointer.toEvent event) == PointerEvents.pointermove
       hovering = Pointer.isPrimary event && Mouse.buttons (Pointer.toMouseEvent event) == 0
-      mouseLike = not (Gesture.isTouch (Pointer.pointerType event))
+      mouseLike = not (isTouch event)
 
+    tick :: BrowserSnapshot -> Effect Unit
     tick snapshot = do
       { phase, world } <- Ref.read state
       case phase of
@@ -380,13 +374,13 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
             if scrolling
             then Window.scrollBy 0 (Int.round scrollBy) win *> (Pixels <$> Window.scrollY win)
             else pure snapshot.scrollY
-          { pose, items, target, step } <- updateDrag snapshot.now scrollY world active
+          { pose, target, items, step } <- updateDrag snapshot.now scrollY world active
           let
             connection = target <#> \choice -> { child: branch.node, parent: choice.node }
             tracked =
               active { movement = step.movement, drawn = movement.position, preview = target }
           save (Dragging tracked) pose
-          view.render connection (map (maybe _.pose Spacing.highlight target) items)
+          view.render connection (map (maybe _.pose Magnet.highlight target) items)
           when (step.tracking || Sim.animating pose) requestFrame
       where
       now = Milliseconds snapshot.now
@@ -396,30 +390,20 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
         | Sim.animating next = render phase next *> requestFrame
         | otherwise = save phase next *> view.rest
 
+    updateDrag :: RAF.Timestamp -> Distance -> Sim.World -> ActiveDrag -> Effect DragFrame
     updateDrag now scrollY world { branch, press, movement, preview } = do
-      next <-
-        Sim.drag world { now: time, pointer, elapsed: step.elapsed, target: map _.node preview }
+      next <- Sim.drag world
+        { now: time, pointer: offset, elapsed: step.elapsed, target: map _.node preview }
       let
         pose = if Sim.returning next then Sim.tick time next else next
         items = Sim.placements pose
-      pure { pose, items, target: targetFor items, step }
+      pure { pose, target: targetFor items, items, step }
       where
-      pointer = Gesture.dragOffset press movement.position scrollY
+      offset = Gesture.dragOffset press movement.position scrollY
       step = Gesture.trackMovement press movement now scrollY
       time = Milliseconds now
-      targetFor items
-        | Array.null branch.availableParents = Nothing
-        | otherwise =
-          Spacing.placeTargetLabel environment items preview <$> Magnet.selectTarget intent items
-          where
-          intent =
-            { viewport: environment.viewport
-            , pointer: view.localPoint movement.position scrollY
-            , travel: distance pointer
-            , held: branch.node
-            , previous: map _.node preview
-            , availableParents: branch.availableParents
-            }
+      local = view.localPoint movement.position scrollY
+      targetFor = Magnet.selectTarget layout.canvas branch preview local (distance offset)
 
     scrolled snapshot = do
       clearPreviousPointer
@@ -441,7 +425,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
       clearPreviousPointer
       Ref.write false suppressClick
       when (node /= Care) do
-        when (Gesture.isTouch press.input) view.feedback.clearFeedback
+        when (press.input /= MouseOrPen) view.feedback.clearFeedback
         if Sim.returning world
         then do
           let
@@ -456,7 +440,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
       (describe child).label <> " connected to " <> (describe parent).label
     change departure world next bounds message = do
       Ref.modify_ (History.record layout) history
-      view.announce message
+      announce message
       redraw { departure, world, drawing: layout { connections = next, bounds = bounds } }
     connect departure world child parent = case reconnect connections { child, parent } of
       Nothing -> pure false
@@ -473,7 +457,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
         Nothing -> pure false
         Just next -> do
           Ref.write next.history history
-          view.announce case direction of
+          announce case direction of
             History.Undo -> "Undid last change"
             History.Redo -> "Redid last change"
           departure <- pencilMove next.value.connections
@@ -498,7 +482,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
       then do
         departure <- pencilMove original
         change departure world original originalBounds "Back to original connections"
-        view.celebrateRestore
+        unless environment.reduced $ setClass canvas "restored" true
       else do
         seed <- randomSeed
         let
@@ -518,24 +502,25 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
         Dragging active@{ branch, press, movement } -> when (matches press) do
           -- Only flush unseen input. An extra physics step can change the visible target.
           scrollY <- Pixels <$> Window.scrollY win
-          { pose, target } <-
-            if movement.position == active.drawn && scrollY == movement.scrollY
-            then pure { pose: world, target: active.preview }
-            else updateDrag now scrollY world active <#> \result ->
-              { pose: result.pose, target: result.target }
-          joined <- case reason, target of
-            Released, Just choice ->
-              connect Nothing (Sim.release target pose) branch.node choice.node
-            Released, Nothing -> pure false
-            Cancelled, _ -> pure false
-          unless joined do
-            unless environment.reduced $ view.render Nothing (map _.pose (Sim.placements pose))
-            release pose
+          let
+            drop pose target = do
+              joined <- case reason, target of
+                Released, Just choice ->
+                  connect Nothing (Sim.release target pose) branch.node choice.node
+                _, _ -> pure false
+              unless joined do
+                unless environment.reduced $ view.render Nothing (map _.pose (Sim.placements pose))
+                release pose
+          if movement.position == active.drawn && scrollY == movement.scrollY
+          then drop world active.preview
+          else do
+            { pose, target } <- updateDrag now scrollY world active
+            drop pose target
         Free -> unless (Sim.returning world) do
           clearPreviousPointer
           when (not (isJust id) && Sim.animating world) reset
       where
-      matches press = maybe true (samePointer press.pointerId) id
+      matches press = maybe true (runFn2 samePointerImpl press.id) id
       release pose = do
         view.release
         if environment.reduced
@@ -567,7 +552,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
         Free -> unless (Sim.returning world) $ hover world event position snapshot
       where
       id = Pointer.pointerId event
-      fromOwner press = samePointer press.pointerId id
+      fromOwner press = runFn2 samePointerImpl press.id id
       advance pose active = save (Dragging active) pose *> requestFrame
 
     dispose = do

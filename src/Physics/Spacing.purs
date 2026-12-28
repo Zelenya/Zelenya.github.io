@@ -2,10 +2,6 @@ module Physics.Spacing
   ( Body
   , Placement
   , Located
-  , ConnectionPreview
-  , placeTargetLabel
-  , highlight
-  , destinationLayer
   , Visibility(..)
   , opacity
   , isCovered
@@ -17,14 +13,17 @@ module Physics.Spacing
   , fitLabel
   , labelPadding
   , placements
+  , confineLabel
+  , retargetLabelShift
+  , settlingLabelOffset
   )
   where
 
 import Prelude
 
 import Data.Array as Array
-import Data.Foldable (foldl, minimumBy)
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Foldable (foldl)
+import Data.Maybe (Maybe(..))
 import Data.Number (abs)
 import Data.Time.Duration (Milliseconds)
 import Data.Traversable (mapAccumR)
@@ -33,7 +32,7 @@ import Graph.Geometry as Geometry
 import Graph.Layout (Viewport(..))
 import Graph.Model (Node)
 import Hylograph.Forces.Contain as Contain
-import Hylograph.Transition.Tick (lerp, lerpClamped)
+import Hylograph.Transition.Tick (easeOutQuad, lerp, lerpClamped)
 import Physics.Motion (Relation(..), following, smoothstep)
 import Physics.Ripple as Ripple
 
@@ -54,15 +53,13 @@ isCovered visibility = opacity visibility < 0.5
 connectionVisibility :: Visibility -> Visibility -> Visibility
 connectionVisibility parent child = if opacity parent < opacity child then parent else child
 
-connectionOpacity ::
-  Viewport -> { fromCare :: Boolean, restLength :: Distance } -> Distance -> Number
-connectionOpacity viewport { fromCare, restLength: Pixels rest } = do
-  let
-    { start, range } = case viewport of
-      Desktop -> { start: 240.0, range: 78.0 }
-      Mobile -> { start: 165.0, range: 54.0 }
-    slack = if fromCare then 4.0 else max 32.0 (start - rest)
-  \(Pixels current) -> 1.0 - smoothstep (clamp 0.0 1.0 ((current - rest - slack) / range))
+connectionOpacity :: Viewport -> Boolean -> Distance -> Distance -> Number
+connectionOpacity viewport fromCare (Pixels rest) = fade
+  where
+  start = if viewport == Mobile then 165.0 else 240.0
+  range = if viewport == Mobile then 54.0 else 78.0
+  slack = if fromCare then 4.0 else max 32.0 (start - rest)
+  fade (Pixels current) = 1.0 - smoothstep (clamp 0.0 1.0 ((current - rest - slack) / range))
 
 type Placement =
   { nodeOffset :: Offset
@@ -91,10 +88,10 @@ fitLabel area home previous movement
       Position dot = Geometry.translate home.marker movement
       Position text = Geometry.translate home.label.center movement
       margin = 5.0
-      axis marker label half size gutter = do
-        let
-          low = half + margin - gutter
+      axis marker label half size gutter =
         { marker, label, low, high: size - low, clearance: home.radius + half + margin }
+        where
+        low = half + margin - gutter
       x = axis dot.x text.x home.label.halfWidth area.width area.gutter
       y = axis dot.y text.y home.label.halfHeight area.height 0.0
       slideHorizontally = abs (text.y - dot.y) > home.radius + home.label.halfHeight
@@ -122,10 +119,8 @@ fitLabel area home previous movement
       adjust a fraction goal = clamp a.low a.high (lerp a.label goal fraction) - a.label
       slide = adjust slideAxis amount (slideAxis.marker + sign * slideAxis.clearance)
       inwardShift = adjust inwardAxis (amount * cornerProgress) (inwardAxis.marker + inward)
-      offset =
-        if slideHorizontally
-        then Offset { x: slide, y: inwardShift }
-        else Offset { x: inwardShift, y: slide }
+      offset = if slideHorizontally then pair slide inwardShift else pair inwardShift slide
+      pair a b = Offset { x: a, y: b }
     { offset, direction }
 
 type Body r =
@@ -154,26 +149,19 @@ placements now bodies = map _.item $ Array.sortWith _.index placed
     let
       labelOrigin = Geometry.translate home.label.center nodeOffset
       center = Geometry.translate home.marker nodeOffset
-      extent = home.radius + 2.0
-      marker = { center, halfWidth: extent, halfHeight: extent }
+      marker = Geometry.square center (home.radius + 2.0)
       labelOffset = Geometry.addOffsets body.labelAdjustment.offset body.labelShift
       label = home.label { center = Geometry.translate labelOrigin labelOffset }
-      maxFadeRadius = 12.0
-      fullFadeTravel = 32.0
-      overlapTolerance = 7.0
-      dimmest = 0.2
-      fade level other = do
-        let
-          nearest =
-            min (Geometry.rectangleGap marker other.box) (Geometry.rectangleGap label other.box)
-        min level (lerpClamped dimmest 1.0 (nearest / other.fadeRadius))
+      fade level { box, fadeRadius: reach } = min level (lerpClamped 0.2 1.0 (nearest / reach))
+        where
+        nearest = min (Geometry.rectangleGap marker box) (Geometry.rectangleGap label box)
+      crowded other = Geometry.rectangleGap label other.box < -7.0
       visibility
         | following body.relation == Nothing = NoDelay $ foldl fade 1.0 foreground
-        | Array.any (\other -> Geometry.rectangleGap label other.box < -overlapTolerance)
-          foreground = Crowded
+        | Array.any crowded foreground = Crowded
         | otherwise = NoDelay 1.0
       Pixels travel = Geometry.distance nodeOffset
-      fadeRadius = clamp 0.1 maxFadeRadius (travel * maxFadeRadius / fullFadeTravel)
+      fadeRadius = clamp 0.1 12.0 (travel * 12.0 / 32.0)
       add box = Array.cons { box, fadeRadius }
       visible
         | nodeOffset == Geometry.zeroOffset = foreground
@@ -194,69 +182,51 @@ type Located =
   , pose :: Placement
   }
 
-type ConnectionPreview = { node :: Node, labelOffset :: Offset }
+labelCenter :: forall r. Body r -> Position
+labelCenter body = Geometry.translate (Geometry.translate body.home.label.center body.nodeOffset)
+  body.labelAdjustment.offset
 
--- Move just the destination name when the held label would hide it
-placeTargetLabel ::
-  forall r.
-  Area r ->
-  Array Located ->
-  Maybe ConnectionPreview ->
-  { held :: Located, target :: Located } ->
-  ConnectionPreview
-placeTargetLabel area items previous { held, target } = do
-  let
-    Position marker = target.marker
-    Position heldCenter = held.label.center
-    { halfWidth, halfHeight } = target.label
-    labelGap = 8.0
-    radius = target.radius + 17.0
-    canvas = Contain.rectangle 0.0 0.0 area.width area.height
-    project = Contain.project canvas 6.0 halfWidth halfHeight
-    at x y = target.label { center = Position (project x y) }
-    -- A multi-line title can cover the whole ring and both nearby slots
-    beside = held.label.halfWidth + halfWidth + labelGap
-    beyond = held.label.halfHeight + halfHeight + labelGap
-    above x = at x (marker.y - radius - halfHeight)
-    below x = at x (marker.y + radius + halfHeight)
-    besideMarker x = at (marker.x + x) marker.y
-    pair f d = [ f (-d), f d ]
-    candidates = [ target.label, above marker.x, below marker.x ]
-      <> pair besideMarker (radius + halfWidth)
-      <> pair (\x -> at (heldCenter.x + x) marker.y) beside
-      <> pair (\y -> at marker.x (heldCenter.y + y)) beyond
-      <> pair (\x -> above (marker.x + x)) halfWidth
-      <> pair (\x -> below (marker.x + x)) halfWidth
-    dot item = { center: item.marker, halfWidth: item.radius, halfHeight: item.radius }
-    clear gap box item =
-      Geometry.rectangleGap box item.label > gap && Geometry.rectangleGap box (dot item) > gap
-    fits gap box = clear gap box held && Geometry.rectangleGap box (dot target) > gap
-    visible item =
-      Array.notElem item.node [ target.node, held.node ] && not (isCovered item.pose.visibility)
-    obstacles = Array.filter visible items
-    open gap box = fits gap box && Array.all (clear gap box) obstacles
-    -- Give the current spot a little slack while a ripple passes.
-    choose old =
-      if open 0.0 box
-      then Just box
-      else minimumBy (comparing (Geometry.distanceBetween center <<< _.center))
-        (Array.filter (open 5.0) candidates)
-      where
-      center@(Position point) = Geometry.translate target.labelOrigin old.labelOffset
-      box = at point.x point.y
-    chosen
-      | Just old <- previous, old.node == target.node = choose old
-      | otherwise = Array.find (open 5.0) candidates
-    spot = case chosen of
-      Just box -> box
-      Nothing -> fromMaybe target.label (Array.find (fits 3.0) candidates)
-  { node: target.node, labelOffset: Geometry.offsetFrom target.labelOrigin spot.center }
+confineLabel :: forall r. Contain.Region -> Body r -> Offset -> Offset
+confineLabel region body shift@(Offset delta)
+  | shift == Geometry.zeroOffset = Geometry.zeroOffset
+  | otherwise = do
+    let
+      { halfWidth, halfHeight } = body.home.label
+      Position center = labelCenter body
+      allowed = Contain.project region 0.0 (halfWidth - labelPadding) (halfHeight - labelPadding)
+        (center.x + delta.x) (center.y + delta.y)
+      limit amount = clamp (min 0.0 amount) (max 0.0 amount)
+    Offset { x: limit delta.x (allowed.x - center.x), y: limit delta.y (allowed.y - center.y) }
 
-destinationLayer :: Int
-destinationLayer = 3
+retargetLabelShift :: forall r. Body r -> Body r -> Offset
+retargetLabelShift previous destination = Geometry.offsetFrom (labelCenter destination)
+  (Geometry.translate (labelCenter previous) previous.labelShift)
 
-highlight :: ConnectionPreview -> Located -> Placement
-highlight target { node, pose } =
-  if node /= target.node
-  then pose
-  else pose { labelOffset = target.labelOffset, visibility = NoDelay 1.0, layer = destinationLayer }
+-- When a new connection swaps the label's side, take it around its own dot
+settlingLabelOffset :: forall a r. Area a -> Body r -> Number -> Offset
+settlingLabelOffset environment body factor
+  | Geometry.distance body.labelShift < Pixels body.home.radius =
+    Geometry.scale factor body.labelShift
+  | otherwise = Geometry.addOffsets (Geometry.scale factor body.labelShift) labelArc
+    where
+    { marker: center, radius, label } = body.home
+    Position dot = center
+    end@(Offset to) = Geometry.offsetFrom center label.center
+    start@(Offset from) =
+      Geometry.addOffsets end (Geometry.addOffsets body.labelAdjustment.offset body.labelShift)
+    vertical point = abs point.y > label.halfHeight + radius
+    -- Continue on the label's side when it starts off-center
+    around bias coord size half = do
+      let
+        clearance = half + radius + 6.0
+        positive = if abs bias > radius then bias > 0.0 else coord < size / 2.0
+      if positive then clearance else -clearance
+    t = factor * (1.0 - factor)
+    bend = Geometry.scale (easeOutQuad (min 1.0 (6.0 * t)))
+    labelArc
+      | vertical from /= vertical to = Geometry.scale (2.0 * t) (Geometry.addOffsets start end)
+      | vertical from && from.y * to.y < 0.0 =
+        bend $ Offset { x: around (from.x + to.x) dot.x environment.width label.halfWidth, y: 0.0 }
+      | not (vertical from) && from.x * to.x < 0.0 = bend
+        $ Offset { x: 0.0, y: around (from.y + to.y) dot.y environment.height label.halfHeight }
+      | otherwise = Geometry.zeroOffset

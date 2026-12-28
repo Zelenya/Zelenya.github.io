@@ -41,7 +41,6 @@ import Hylograph.Forces.Tick as Tick
 import Hylograph.Forces.Towards as Towards
 import Hylograph.Transition.Interpolate (lerpPoint)
 import Hylograph.Transition.Tick (Progress)
-import Physics.Labels as Labels
 import Physics.Magnet as Magnet
 import Physics.Motion as Motion
 import Physics.Ripple as Ripple
@@ -52,11 +51,7 @@ type Environment =
   { width :: Number, height :: Number, gutter :: Number, viewport :: Viewport, reduced :: Boolean }
 
 type Settling =
-  { startedAt :: Milliseconds
-  , duration :: Milliseconds
-  , origins :: Array NodeState
-  , scope :: Scope
-  }
+  { progressAt :: Milliseconds -> Progress, origins :: Array NodeState, scope :: Scope }
 
 data Scope = All | Unheld
 
@@ -78,9 +73,9 @@ newtype World =
 prepare :: Environment -> Array Measured -> World
 prepare environment measured = do
   let
-    canvasPadding = 4.0
-    region = Contain.rectangle canvasPadding canvasPadding (environment.width - canvasPadding)
-      (environment.height - canvasPadding)
+    padding = 4.0
+    region =
+      Contain.rectangle padding padding (environment.width - padding) (environment.height - padding)
     body index { node, bounds } =
       { index
       , node
@@ -116,11 +111,11 @@ grab connections held (World world) = do
         (applyWave world.region world.paintedAt body)
           { wave = Ripple.Passing began (Just zeroOffset) }
       | otherwise = body
-    bodies = world.bodies <#> \original -> do
-      let
-        relation = Motion.relation connections held original.node
-        body = if relation == Motion.Held then grip original else original
-      body { start = marker body, velocity = stationary, relation = relation }
+    bodies = map capture world.bodies
+    capture original = body { start = marker body, velocity = stationary, relation = relation }
+      where
+      relation = Motion.relation connections held original.node
+      body = if relation == Motion.Held then grip original else original
     displaced body = body.relation == Motion.Independent && not (atHome body)
     settling =
       if Array.any displaced bodies then map (_ { scope = Unheld }) world.settling else Nothing
@@ -129,26 +124,22 @@ grab connections held (World world) = do
       parent <- Motion.following child.relation
       source <- Array.findIndex (\other -> other.node == parent) moving
       origin <- Array.index moving source
-      pure
-        { source
-        , target
-        , restLength: Geometry.distanceBetween origin.home.marker child.home.marker
-        }
+      let
+        restLength = Geometry.distanceBetween origin.home.marker child.home.marker
+      pure { source, target, restLength }
     links =
       if world.environment.reduced then [] else Array.catMaybes (Array.mapWithIndex spring moving)
   World
     $ world { bodies = bodies, links = links, settling = settling, maxDragDistance = Pixels 0.0 }
 
 -- A marker with its own animation already owns the trip to its destination
-retarget :: { previous :: World, destination :: World, fixed :: Maybe Node } -> World
-retarget { previous, destination: World destination, fixed } =
-  World $ destination { bodies = bodies }
+retarget :: World -> World -> Maybe Node -> World
+retarget previous (World destination) fixed = World $ destination { bodies = bodies }
   where
   bodies = Array.zipWith move (visible previous) destination.bodies
   move source target
     | fixed == Just target.node = target
-    | otherwise =
-      next { labelShift = Labels.retargetLabelShift { previous: source, destination: next } }
+    | otherwise = next { labelShift = Spacing.retargetLabelShift source next }
       where
       offset = Geometry.offsetFrom target.home.marker (marker source)
       next = fit destination.environment (target { relation = source.relation }) offset
@@ -157,11 +148,9 @@ marker :: NodeState -> Position
 marker body = Geometry.translate body.home.marker body.nodeOffset
 
 fit :: Environment -> NodeState -> Offset -> NodeState
-fit environment body nodeOffset =
-  body
-    { nodeOffset = nodeOffset
-    , labelAdjustment = Spacing.fitLabel environment body.home body.labelAdjustment nodeOffset
-    }
+fit environment body nodeOffset = body { nodeOffset = nodeOffset, labelAdjustment = adjustment }
+  where
+  adjustment = Spacing.fitLabel environment body.home body.labelAdjustment nodeOffset
 
 atHome :: NodeState -> Boolean
 atHome body = body.nodeOffset == zeroOffset && body.labelShift == zeroOffset
@@ -177,34 +166,36 @@ sweep source now from to = respond
       wave = encounter (marker body) body.home.radius body.wave
 
 hover :: World -> Milliseconds -> Position -> Position -> World
-hover (World world) now from to = do
-  let
-    pass = sweep Ripple.Pointer now from to
-    approach = sweep Ripple.ProjectPointer now from to
-    respond body = if isProject body.node then approach body else pass body
-  World $ world { bodies = map respond world.bodies }
+hover (World world) now from to = World $ world { bodies = map respond world.bodies }
+  where
+  pass = sweep Ripple.Pointer now from to
+  approach = sweep Ripple.ProjectPointer now from to
+  respond body = if isProject body.node then approach body else pass body
 
 animating :: World -> Boolean
 animating (World world) = isJust world.settling || Array.any active world.bodies
   where
-  active body = Ripple.active body.wave || body.labelShift /= zeroOffset
+  active body
+    | Ripple.Passing _ _ <- body.wave = true
+    | otherwise = body.labelShift /= zeroOffset
 
 -- Keep ripples out of the springs and count the dot's motion only once
 visible :: World -> Array NodeState
 visible (World world) = map (applyWave world.region world.paintedAt) world.bodies
 
 applyWave :: Contain.Region -> Milliseconds -> NodeState -> NodeState
-applyWave region now body
-  | Ripple.Passing start (Just vector) <- body.wave = do
-    let
-      delta = Ripple.displacement now start vector
-      before = marker body
-      after = confine region body (Geometry.translate before delta.marker)
-      nodeOffset = Geometry.offsetFrom body.home.marker after
-      shift = Geometry.addOffsets body.labelShift
-        (Geometry.addOffsets delta.label (Geometry.offsetFrom after before))
-      next = body { nodeOffset = nodeOffset }
-    next { labelShift = Labels.confineLabel region next shift }
+applyWave region (Milliseconds now) body
+  | Ripple.Passing (Milliseconds start) (Just vector) <- body.wave =
+    next { labelShift = Spacing.confineLabel region next shift }
+    where
+    age = now - start
+    before = marker body
+    motion = Geometry.scale (Ripple.envelope age) vector
+    after = confine region body (Geometry.translate before motion)
+    lag = Geometry.scale (0.55 * Ripple.envelope (age - 45.0)) vector
+    shift = Geometry.addOffsets body.labelShift
+      (Geometry.addOffsets lag (Geometry.offsetFrom after before))
+    next = body { nodeOffset = Geometry.offsetFrom body.home.marker after }
   | otherwise = body
 
 placements :: World -> Array Located
@@ -222,8 +213,8 @@ drag simulation@(World world) { now, elapsed, pointer, target } =
         reduced = world.environment.reduced
         destination = target >>= \node -> marker <$> findNode world.bodies node
         raw = Geometry.translate held.start pointer
-        pullTo goal = Magnet.attract { target: goal, marker: raw }
-        point = confine world.region held (if reduced then raw else maybe raw pullTo destination)
+        goal = if reduced then raw else maybe raw (Magnet.attract raw) destination
+        point = confine world.region held goal
         pull = Geometry.offsetFrom held.start point
         pass = sweep Ripple.Drag now (marker held) point
         advance body
@@ -253,7 +244,7 @@ drag simulation@(World world) { now, elapsed, pointer, target } =
             update particle = Tuple particle.body.index (updateParticle (World next) dt particle)
           pure $ World $ next { bodies = Array.updateAtIndices (map update particles) bodies }
 
-release :: Maybe Spacing.ConnectionPreview -> World -> World
+release :: Maybe Magnet.Preview -> World -> World
 release target simulation@(World world) =
   World $ world { bodies = map capture (visible simulation), settling = Nothing }
   where
@@ -270,19 +261,19 @@ returning (World world) = isJust world.settling
 
 startSettling :: Milliseconds -> World -> World
 startSettling startedAt (World world) =
-  World $ world { settling = Just { startedAt, duration, origins: world.bodies, scope: All } }
+  World $ world { settling = Just { progressAt, origins: world.bodies, scope: All } }
   where
   travel = foldl (\d body -> max d (Geometry.distance body.nodeOffset)) (Pixels 0.0) world.bodies
-  duration = Motion.settlingDuration travel
+  progressAt = Motion.settling startedAt travel
 
 -- A new grab takes over its branch while the rest finish on the original clock.
 tick :: Milliseconds -> World -> World
-tick now@(Milliseconds time) (World world) = case world.settling of
+tick now (World world) = case world.settling of
   Nothing -> World $ world { bodies = map (Ripple.advance now) world.bodies, paintedAt = now }
-  Just { startedAt: Milliseconds start, duration: Milliseconds duration, origins, scope } ->
+  Just { progressAt, origins, scope } ->
     World $ world { bodies = bodies, settling = if progress < 1.0 then world.settling else Nothing }
     where
-    progress = clamp 0.0 1.0 ((time - start) / duration)
+    progress = progressAt now
     restore = settlingPose world.environment world.region progress
     bodies = case scope of
       Unheld -> Array.zipWith resume origins world.bodies
@@ -298,9 +289,9 @@ settlingPose environment region progress body = do
     nodeOffset = Geometry.scale factor body.nodeOffset
     labelLag = Geometry.limit (Pixels 4.0)
       (Geometry.scale (progress * (1.0 - progress) * 0.047) body.nodeOffset)
-    shift = Geometry.addOffsets (Labels.settlingLabelOffset environment body factor) labelLag
+    shift = Geometry.addOffsets (Spacing.settlingLabelOffset environment body factor) labelLag
     next = fit environment body nodeOffset
-  next { labelShift = Labels.confineLabel region next shift }
+  next { labelShift = Spacing.confineLabel region next shift }
 
 confine :: Contain.Region -> NodeState -> Position -> Position
 confine region body (Position { x, y }) = Position (Contain.project region 0.0 r r x y)
@@ -311,7 +302,7 @@ prepareParticle :: Milliseconds -> NodeState -> Particle
 prepareParticle elapsed@(Milliseconds dt) body = do
   let
     held = body.relation == Motion.Held
-    pin coord = if held then notNull coord else null
+    pin = if held then notNull else const null
     Position { x, y } = marker body
     Velocity velocity = body.velocity
     carry = if held then 0.0 else dt * (Motion.spring elapsed body.relation).retention
@@ -325,11 +316,10 @@ separateDescendants pullStrength followers = do
       where
       bounds = body.home.footprint
       Position point = Geometry.translate bounds.center body.nodeOffset
-    padding = 8.0
     config =
       RectCollide.defaultConfig
-        { halfWidth = \shape -> shape.bounds.halfWidth + padding
-        , halfHeight = \shape -> shape.bounds.halfHeight + padding
+        { halfWidth = \shape -> shape.bounds.halfWidth + 8.0
+        , halfHeight = \shape -> shape.bounds.halfHeight + 8.0
         , strength = min 0.45 (3.4 * pullStrength)
         }
   boxes <- map box <$> pure followers
@@ -347,8 +337,8 @@ applyForces (World world) pull elapsed particles = do
       goal = Geometry.translate parent.body.home.marker (Geometry.scale influence pull)
       Position target = confine world.region parent.body goal
       strength = (Motion.spring elapsed Motion.Parent).strength
-    Towards.apply (Towards.initialize { target: const target, strength: const strength } [ parent ])
-      1.0
+      guide = { target: const target, strength: const strength }
+    Towards.apply (Towards.initialize guide [ parent ]) 1.0
   unless (Array.null world.links) do
     random <- Random.lcg
     let
@@ -387,4 +377,4 @@ updateParticle (World world) (Milliseconds dt) particle@{ body } = do
     next = fit world.environment body offset
     lag = Geometry.scale (-12.0 / dt) (Geometry.offsetFrom (marker body) position)
     shift = easeLabel dt body (Geometry.limit (Pixels 4.0) lag)
-  next { velocity = velocity, labelShift = Labels.confineLabel world.region next shift }
+  next { velocity = velocity, labelShift = Spacing.confineLabel world.region next shift }
