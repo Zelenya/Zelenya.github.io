@@ -24,27 +24,31 @@
   100% { background-position: 50% 0%; }
 }
 
-#water .drawing::before { --play: sketch-water 1280ms steps(1, end); mask-size: 100% 600%; }
+#water .drawing { filter: none; }
+#water .drawing::before { --play: sketch-water 1280ms steps(1, end); mask-image: none; background: var(--strip) 50% 0 / 100% 800% no-repeat; }
 @keyframes sketch-water {
-  0% { mask-position: 50% 0%; }
-  6.641% { mask-position: 50% 20%; }
-  19.141% { mask-position: 50% 40%; }
-  35.547% { mask-position: 50% 60%; }
-  45.313% { mask-position: 50% 80%; }
-  56.25% { mask-position: 50% 100%; }
-  91.797% { mask-position: 50% 20%; }
-  100% { mask-position: 50% 0%; }
+  0% { background-position: 50% 0%; }
+  6.641% { background-position: 50% 14.286%; }
+  13.281% { background-position: 50% 28.571%; }
+  19.141% { background-position: 50% 42.857%; }
+  28.906% { background-position: 50% 57.143%; }
+  45.313% { background-position: 50% 71.429%; }
+  80.859% { background-position: 50% 85.714%; }
+  91.797% { background-position: 50% 100%; }
+  100% { background-position: 50% 0%; }
 }
 
-#game .drawing::before { --play: sketch-game 1050ms steps(1, end); mask-size: 100% 600%; }
+#game .drawing { filter: none; }
+#game .drawing::before { --play: sketch-game 1050ms steps(1, end); mask-image: none; background: var(--strip) 50% 0 / 100% 700% no-repeat; }
 @keyframes sketch-game {
-  0% { mask-position: 50% 0%; }
-  8.095% { mask-position: 50% 20%; }
-  14.286% { mask-position: 50% 40%; }
-  31.429% { mask-position: 50% 60%; }
-  42.381% { mask-position: 50% 80%; }
-  52.381% { mask-position: 50% 100%; }
-  100% { mask-position: 50% 0%; }
+  0% { background-position: 50% 0%; }
+  8.095% { background-position: 50% 16.667%; }
+  15.238% { background-position: 50% 33.333%; }
+  21.905% { background-position: 50% 50%; }
+  28.095% { background-position: 50% 66.667%; }
+  45.238% { background-position: 50% 83.333%; }
+  52.381% { background-position: 50% 100%; }
+  100% { background-position: 50% 0%; }
 }
 
 #draw .drawing { filter: none; }
@@ -75,17 +79,18 @@
   100% { background-position: 50% 0%; }
 }
 
-#movies .drawing::before { --play: sketch-movies 1045ms steps(1, end); mask-size: 100% 800%; }
+#movies .drawing { filter: none; }
+#movies .drawing::before { --play: sketch-movies 1045ms steps(1, end); mask-image: none; background: var(--strip) 50% 0 / 100% 800% no-repeat; }
 @keyframes sketch-movies {
-  0% { mask-position: 50% 0%; }
-  7.177% { mask-position: 50% 14.286%; }
-  17.703% { mask-position: 50% 28.571%; }
-  31.579% { mask-position: 50% 42.857%; }
-  43.062% { mask-position: 50% 57.143%; }
-  57.895% { mask-position: 50% 71.429%; }
-  74.163% { mask-position: 50% 85.714%; }
-  85.167% { mask-position: 50% 100%; }
-  100% { mask-position: 50% 0%; }
+  0% { background-position: 50% 0%; }
+  7.177% { background-position: 50% 14.286%; }
+  17.703% { background-position: 50% 28.571%; }
+  31.579% { background-position: 50% 42.857%; }
+  43.062% { background-position: 50% 57.143%; }
+  57.895% { background-position: 50% 71.429%; }
+  74.163% { background-position: 50% 85.714%; }
+  85.167% { background-position: 50% 100%; }
+  100% { background-position: 50% 0%; }
 }
 
 #comic .drawing::before { --play: sketch-comic 1500ms steps(1, end); mask-size: 100% 900%; }
@@ -114,14 +119,17 @@
   100% { background-position: 50% 0%; }
 }
 
-#pics .drawing::before { --play: sketch-pics 880ms steps(1, end); mask-size: 100% 500%; }
+#pics .drawing { filter: none; }
+#pics .drawing::before { --play: sketch-pics 880ms steps(1, end); mask-image: none; background: var(--strip) 50% 0 / 100% 700% no-repeat; }
 @keyframes sketch-pics {
-  0% { mask-position: 50% 0%; }
-  7.386% { mask-position: 50% 25%; }
-  17.045% { mask-position: 50% 50%; }
-  29.545% { mask-position: 50% 75%; }
-  39.773% { mask-position: 50% 100%; }
-  78.977% { mask-position: 50% 75%; }
-  88.068% { mask-position: 50% 25%; }
-  100% { mask-position: 50% 0%; }
+  0% { background-position: 50% 0%; }
+  7.386% { background-position: 50% 16.667%; }
+  15.341% { background-position: 50% 33.333%; }
+  22.727% { background-position: 50% 50%; }
+  29.545% { background-position: 50% 66.667%; }
+  36.932% { background-position: 50% 83.333%; }
+  46.023% { background-position: 50% 100%; }
+  78.977% { background-position: 50% 66.667%; }
+  88.068% { background-position: 50% 16.667%; }
+  100% { background-position: 50% 0%; }
 }
