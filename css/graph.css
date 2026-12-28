@@ -149,22 +149,20 @@ li::before {
   pointer-events: none;
 }
 
-.drawing {
-  filter: drop-shadow(.34px 0 currentColor) drop-shadow(0 .34px currentColor);
-}
-
-.drawing::before, .icon {
+.icon {
   background: currentColor;
   mask-repeat: no-repeat;
+  mask-position: center;
+  mask-size: contain;
   forced-color-adjust: none;
 }
-.icon { mask-position: center; mask-size: contain; }
+
 .drawing::before {
   content: "";
   position: absolute;
   inset: 0;
-  mask-image: var(--strip);
-  mask-position: 50% 0;
+  background: var(--strip) 50% 0 no-repeat;
+  forced-color-adjust: none;
 }
 
 .project .label {
@@ -302,7 +300,6 @@ line.traced {
 .traced:not(.care, .project, .link, :focus-visible, :has(:focus-visible)) .mark {
   box-shadow: 0 0 0 4px var(--navy), 0 0 0 5px var(--pink);
 }
-.project.traced .drawing { color: var(--ink); }
 
 .wave .mark { scale: var(--lift); }
 .wave .mark::before {
@@ -685,10 +682,8 @@ main:not(.moving) .label { z-index: 1; }
   line { stroke: CanvasText; }
   line.traced, .moving line:is(.joined, .joining) { stroke: Highlight; }
   .mark { background: CanvasText; }
-  .drawing { color: CanvasText; }
-  .project a .drawing { color: LinkText; }
   .link .icon { color: LinkText; }
-  .care .mark, .care .drawing { color: ButtonText; }
+  .care .mark { color: ButtonText; }
   .interactive li:is(:focus-visible, :has(:focus-visible))::after { border-color: Highlight; }
 }
 

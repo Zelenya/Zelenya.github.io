@@ -2,7 +2,6 @@
 # Requires Roc, ffmpeg, ffprobe and cwebp
 # Run from the repo root with the animated PNG exports in illustrations/
 # roc scripts/Pics.roc -- illustrations
-# Append comic to preview a filled comic strip
 # Review the WebP strips and CSS in generated/ before copying them into the site
 app [main!] {
 	pf: platform "https://github.com/niclas-ahden/basic-cli/releases/download/0.24.0/2mx1EsQx1HEG7HdbW2CwUpexvmJZW4nSCpjbur5GXyRe.tar.zst",
@@ -15,8 +14,6 @@ import pf.OsStr
 
 # Holds are milliseconds per frame and returns reuse a zero-based frame for a given duration
 Clip : { id : Str, holds : List(U64), returns : List((U64, U64)) }
-
-filled = ["care", "house", "water", "game", "draw", "course", "movies", "book", "pics"]
 
 clips : List(Clip)
 clips = [
@@ -38,18 +35,9 @@ fail! = |code, message| {
 }
 
 main! = |args| {
-	match args.map(OsStr.display) {
-		[_, source, .. as colored] => generate!(source, colored)
-		_ => fail!(2, "Usage: roc scripts/Pics.roc -- EXPORTS [comic ...]")
-	}
-}
-
-generate! = |source, colored| {
-	ids = clips.map(|clip| clip.id)
-	for id in colored {
-		if !ids.contains(id) {
-			return fail!(2, "Unknown drawing '${id}'. Choose from ${Str.join_with(ids, ", ")}.")
-		}
+	source = match args {
+		[_, path] => OsStr.display(path)
+		_ => return fail!(2, "Usage: roc scripts/Pics.roc -- EXPORTS")
 	}
 	# Check the 256 × 256 exports before writing any strips
 	for clip in clips {
@@ -87,29 +75,25 @@ generate! = |source, colored| {
 		Stdout.line!("${output} • frames: ${count}")?
 	}
 	# Turn frame timings into CSS keyframes for each strip
-	colors = filled.concat(colored)
-	blocks = clips.map(|clip| animation(clip, colors.contains(clip.id)))
+	blocks = clips.map(animation)
 	header = "/* The first pose is also the resting pose. Hold each drawing until the next stop */\n"
 	Path.utf8("generated/css/pics.css").write_utf8!(header.concat(Str.join_with(blocks, "\n\n")).concat("\n"))
 }
 
-animation : Clip, Bool -> Str
-animation = |clip, color| {
+animation : Clip -> Str
+animation = |clip| {
 	id = clip.id
 	count = clip.holds.len()
 	beats = clip.holds.map_with_index(|ms, i| (i, ms)).concat(clip.returns)
 	duration = beats.fold(0, |total, (_, ms)| total + ms)
-	prop = if color "background" else "mask"
 	size = "100% ${(100 * count).to_str()}%"
-	style = if color "mask-image: none; background: var(--strip) 50% 0 / ${size} no-repeat;" else "mask-size: ${size};"
-	reset = if color "#${id} .drawing { filter: none; }\n" else ""
 	var $elapsed = 0
-	var $css = "${reset}#${id} .drawing::before { --play: sketch-${id} ${duration.to_str()}ms steps(1, end); ${style} }\n@keyframes sketch-${id} {\n"
+	var $css = "#${id} .drawing::before { --play: sketch-${id} ${duration.to_str()}ms steps(1, end); background-size: ${size}; }\n@keyframes sketch-${id} {\n"
 	for (index, ms) in beats {
-		$css = $css.concat("  ${percent($elapsed, duration)} { ${prop}-position: 50% ${percent(index, count - 1)}; }\n")
+		$css = $css.concat("  ${percent($elapsed, duration)} { background-position: 50% ${percent(index, count - 1)}; }\n")
 		$elapsed = $elapsed + ms
 	}
-	$css.concat("  100% { ${prop}-position: 50% 0%; }\n}")
+	$css.concat("  100% { background-position: 50% 0%; }\n}")
 }
 
 percent : U64, U64 -> Str
