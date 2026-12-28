@@ -470,7 +470,7 @@ main:not(.moving) .label { z-index: 1; }
 
 .rearranged:not(.play-ready) #care .drawing::before {
   --play: none;
-  background: url("img/pics/back.png") center / contain no-repeat;
+  background: url("img/pics/back.webp") center / contain no-repeat;
 }
 
 @media (prefers-reduced-motion: no-preference) {

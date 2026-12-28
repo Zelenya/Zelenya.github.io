@@ -1,25 +1,27 @@
 /* The first pose is also the resting pose. Hold each drawing until the next stop */
-#care .drawing::before { --play: sketch-care 1170ms steps(1, end); mask-size: 100% 600%; }
+#care .drawing { filter: none; }
+#care .drawing::before { --play: sketch-care 1170ms steps(1, end); mask-image: none; background: var(--strip) 50% 0 / 100% 600% no-repeat; }
 @keyframes sketch-care {
-  0% { mask-position: 50% 0%; }
-  7.265% { mask-position: 50% 20%; }
-  19.658% { mask-position: 50% 40%; }
-  32.051% { mask-position: 50% 60%; }
-  57.692% { mask-position: 50% 80%; }
-  66.239% { mask-position: 50% 100%; }
-  100% { mask-position: 50% 0%; }
+  0% { background-position: 50% 0%; }
+  7.265% { background-position: 50% 20%; }
+  19.658% { background-position: 50% 40%; }
+  32.051% { background-position: 50% 60%; }
+  57.692% { background-position: 50% 80%; }
+  66.239% { background-position: 50% 100%; }
+  100% { background-position: 50% 0%; }
 }
 
-#house .drawing::before { --play: sketch-house 950ms steps(1, end); mask-size: 100% 700%; }
+#house .drawing { filter: none; }
+#house .drawing::before { --play: sketch-house 950ms steps(1, end); mask-image: none; background: var(--strip) 50% 0 / 100% 700% no-repeat; }
 @keyframes sketch-house {
-  0% { mask-position: 50% 0%; }
-  7.895% { mask-position: 50% 16.667%; }
-  22.632% { mask-position: 50% 33.333%; }
-  39.474% { mask-position: 50% 50%; }
-  55.263% { mask-position: 50% 66.667%; }
-  70% { mask-position: 50% 83.333%; }
-  84.211% { mask-position: 50% 100%; }
-  100% { mask-position: 50% 0%; }
+  0% { background-position: 50% 0%; }
+  7.895% { background-position: 50% 16.667%; }
+  22.632% { background-position: 50% 33.333%; }
+  39.474% { background-position: 50% 50%; }
+  55.263% { background-position: 50% 66.667%; }
+  70% { background-position: 50% 83.333%; }
+  84.211% { background-position: 50% 100%; }
+  100% { background-position: 50% 0%; }
 }
 
 #water .drawing::before { --play: sketch-water 1280ms steps(1, end); mask-size: 100% 600%; }
@@ -45,29 +47,32 @@
   100% { mask-position: 50% 0%; }
 }
 
-#draw .drawing::before { --play: sketch-draw 1125ms steps(1, end); mask-size: 100% 900%; }
+#draw .drawing { filter: none; }
+#draw .drawing::before { --play: sketch-draw 1125ms steps(1, end); mask-image: none; background: var(--strip) 50% 0 / 100% 900% no-repeat; }
 @keyframes sketch-draw {
-  0% { mask-position: 50% 0%; }
-  6.222% { mask-position: 50% 12.5%; }
-  17.778% { mask-position: 50% 25%; }
-  26.222% { mask-position: 50% 37.5%; }
-  34.667% { mask-position: 50% 50%; }
-  44% { mask-position: 50% 62.5%; }
-  52.889% { mask-position: 50% 75%; }
-  62.222% { mask-position: 50% 87.5%; }
-  71.111% { mask-position: 50% 100%; }
-  100% { mask-position: 50% 0%; }
+  0% { background-position: 50% 0%; }
+  6.222% { background-position: 50% 12.5%; }
+  17.778% { background-position: 50% 25%; }
+  26.222% { background-position: 50% 37.5%; }
+  34.667% { background-position: 50% 50%; }
+  44% { background-position: 50% 62.5%; }
+  52.889% { background-position: 50% 75%; }
+  62.222% { background-position: 50% 87.5%; }
+  71.111% { background-position: 50% 100%; }
+  100% { background-position: 50% 0%; }
 }
 
-#course .drawing::before { --play: sketch-course 970ms steps(1, end); mask-size: 100% 600%; }
+#course .drawing { filter: none; }
+#course .drawing::before { --play: sketch-course 980ms steps(1, end); mask-image: none; background: var(--strip) 50% 0 / 100% 700% no-repeat; }
 @keyframes sketch-course {
-  0% { mask-position: 50% 0%; }
-  7.216% { mask-position: 50% 20%; }
-  21.649% { mask-position: 50% 40%; }
-  40.206% { mask-position: 50% 60%; }
-  61.856% { mask-position: 50% 80%; }
-  84.536% { mask-position: 50% 100%; }
-  100% { mask-position: 50% 0%; }
+  0% { background-position: 50% 0%; }
+  7.143% { background-position: 50% 16.667%; }
+  18.878% { background-position: 50% 33.333%; }
+  35.204% { background-position: 50% 50%; }
+  60.204% { background-position: 50% 66.667%; }
+  77.041% { background-position: 50% 83.333%; }
+  88.265% { background-position: 50% 100%; }
+  100% { background-position: 50% 0%; }
 }
 
 #movies .drawing::before { --play: sketch-movies 1045ms steps(1, end); mask-size: 100% 800%; }
@@ -97,15 +102,16 @@
   100% { mask-position: 50% 0%; }
 }
 
-#book .drawing::before { --play: sketch-book 1000ms steps(1, end); mask-size: 100% 600%; }
+#book .drawing { filter: none; }
+#book .drawing::before { --play: sketch-book 1000ms steps(1, end); mask-image: none; background: var(--strip) 50% 0 / 100% 600% no-repeat; }
 @keyframes sketch-book {
-  0% { mask-position: 50% 0%; }
-  8% { mask-position: 50% 20%; }
-  19.5% { mask-position: 50% 40%; }
-  34.5% { mask-position: 50% 60%; }
-  72% { mask-position: 50% 80%; }
-  88% { mask-position: 50% 100%; }
-  100% { mask-position: 50% 0%; }
+  0% { background-position: 50% 0%; }
+  8% { background-position: 50% 20%; }
+  19.5% { background-position: 50% 40%; }
+  34.5% { background-position: 50% 60%; }
+  72% { background-position: 50% 80%; }
+  88% { background-position: 50% 100%; }
+  100% { background-position: 50% 0%; }
 }
 
 #pics .drawing::before { --play: sketch-pics 880ms steps(1, end); mask-size: 100% 500%; }
