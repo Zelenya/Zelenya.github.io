@@ -42,28 +42,26 @@ selectTarget drag items = do
     markerPenalty = 6.0
     minimumIndirectScore = 4.0
     available item = Array.elem item.node drag.availableParents
-    blocksPointer item
-      | item.node == drag.held || available item = false
-      | otherwise = distanceTo item drag.pointer == Pixels 0.0
+    blocksPointer item =
+      item.node /= drag.held && not (available item) && distanceTo item drag.pointer == Pixels 0.0
     blocked = Array.any blocksPointer items
     candidate item
       | not (available item) = Nothing
-      | otherwise = do
-        let
-          pointer@(Pixels pointerGap) = distanceTo item drag.pointer
-          marker@(Pixels markerGap) = distanceTo item held.marker
-          carePenalty = if item.node == Care then 10.0 else 0.0
-          -- Keep the current target through small reversals, but prefer a direct hit
-          retentionBonus = if Just item.node == drag.previous then 10.0 else 0.0
-          proximity = min pointerGap (markerGap + markerPenalty) - retentionBonus
-          score
-            | pointer < directHit = Just (pointerGap - pointerBonus)
-            | blocked = Nothing
-            | marker < directHit = Just markerGap
-            | drag.travel < minimumTravel = Nothing
-            | Pixels proximity > connectionRange = Nothing
-            | otherwise = Just (max minimumIndirectScore proximity + carePenalty)
-        score <#> \value -> { item, score: value }
+      | otherwise = score
+        where
+        pointer@(Pixels gap) = distanceTo item drag.pointer
+        marker@(Pixels offset) = distanceTo item held.marker
+        carePenalty = if item.node == Care then 10.0 else 0.0
+        retentionBonus = if Just item.node == drag.previous then 10.0 else 0.0
+        proximity = min gap (offset + markerPenalty) - retentionBonus
+        ranked value = Just { item, score: value }
+        -- A direct hit wins even when the current target has a retention bonus.
+        score
+          | pointer < directHit = ranked (gap - pointerBonus)
+          | blocked = Nothing
+          | marker < directHit = ranked offset
+          | drag.travel < minimumTravel || Pixels proximity > connectionRange = Nothing
+          | otherwise = ranked (max minimumIndirectScore proximity + carePenalty)
   best <- minimumBy (comparing _.score) (Array.mapMaybe candidate items)
   pure { held, target: best.item }
 

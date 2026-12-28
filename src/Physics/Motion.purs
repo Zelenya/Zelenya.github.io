@@ -1,8 +1,7 @@
 module Physics.Motion
-  ( Steps
-  , Relation(..)
+  ( Relation(..)
+  , following
   , relation
-  , isDescendant
   , parentInfluence
   , branchForces
   , linkStrength
@@ -17,7 +16,7 @@ import Prelude
 
 import Data.Array as Array
 import Data.Int (toNumber)
-import Data.Maybe (Maybe(..))
+import Data.Maybe (Maybe(..), isJust)
 import Data.Number (exp, sqrt)
 import Data.Time.Duration (Milliseconds(..))
 import Graph.Connections (Connections, lineage, parentOf)
@@ -27,32 +26,28 @@ import Graph.Model (Node(..))
 import Hylograph.Forces.ManyBody as ManyBody
 import Hylograph.Transition.Tick (Easing, easeInCubic)
 
-newtype Steps = Steps Int
-
-derive newtype instance Eq Steps
-
-data Relation = Held | Descendant Steps | Parent | Independent
+data Relation = Held | Descendant Node Int | Parent | Independent
   derive (Eq)
+
+following :: Relation -> Maybe Node
+following role
+  | Descendant parent _ <- role = Just parent
+  | otherwise = Nothing
 
 relation :: Connections -> Node -> Node -> Relation
 relation connections held node
   | held == Care || node == Care = Independent
   | held == node = Held
   | parentOf connections held == Just node = Parent
-  | otherwise = case Array.elemIndex held (lineage connections node) of
-    Just down -> Descendant (Steps down)
-    Nothing -> Independent
+  | otherwise = case parentOf connections node, Array.elemIndex held (lineage connections node) of
+    Just parent, Just steps -> Descendant parent steps
+    _, _ -> Independent
 
 -- The same distance down the tree controls the pull and the delay on return.
 depth :: Relation -> Number
-depth = case _ of
-  Descendant (Steps steps) -> toNumber steps
-  Held -> 0.0
-  Parent -> 0.0
-  Independent -> 0.0
-
-isDescendant :: Relation -> Boolean
-isDescendant role = depth role > 0.0
+depth role
+  | Descendant _ steps <- role = toNumber steps
+  | otherwise = 0.0
 
 parentInfluence :: Viewport -> Distance -> Number
 parentInfluence viewport (Pixels travel) = do
@@ -79,8 +74,8 @@ branchForces viewport (Pixels travel) = do
   { shortening: 0.18 * activity, spread }
 
 -- A stretched link pulls, a shortening one lets the parent pass
-linkStrength :: { restLength :: Distance, currentLength :: Distance } -> Number
-linkStrength { restLength: Pixels rest, currentLength: Pixels current }
+linkStrength :: Distance -> Distance -> Number
+linkStrength (Pixels rest) (Pixels current)
   | current < rest = 0.055 * current / rest
   | otherwise = 1.85
 
@@ -89,7 +84,7 @@ spring (Milliseconds elapsed) role = do
   let
     rate = 0.032 / (1.0 + 0.22 * max 0.0 (depth role - 1.0))
     retention = exp (-rate * elapsed)
-    strength = if role == Held || isDescendant role then 0.46 else 0.26
+    strength = if role == Held || isJust (following role) then 0.46 else 0.26
   { retention, strength: strength * rate * elapsed * (1.0 - retention) }
 
 settlingDuration :: Distance -> Milliseconds

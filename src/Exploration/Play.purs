@@ -14,6 +14,7 @@ import Graph.Geometry (Distance(..), Position(..), axisGap, distanceBetween)
 import Graph.Layout (Canvas, Measured)
 import Graph.Model (Node(..), findNode)
 import Graph.Placement (previewLanding)
+import Hylograph.Transition.Interpolate (lerpPoint)
 
 data Route = Bounce { from :: Measured, to :: Measured } | Flight Position Measured
 
@@ -79,8 +80,7 @@ plan canvas bounds route =
   at bend t = if horizontal then { x, y: y + offset } else { x: x + offset, y }
     where
     offset = 4.0 * bend * t * (1.0 - t)
-    x = a.x + (b.x - a.x) * t
-    y = a.y + (b.y - a.y) * t
+    { x, y } = lerpPoint a b t
 
   score bend = { bend, cost: foldl sample 0.0 (Array.range 1 23) }
     where

@@ -148,17 +148,13 @@ autoScroll press drag { now, height: Pixels height, previewing } =
   Pixels $ if previewing then movement * 0.45 else movement
   where
   Position position = drag.position
-  elapsed = elapsedSince drag.lastFrameAt now
-  maxZoneHeight = 68.0
-  zoneFraction = 0.12
+  frameTime = clamp 0.1 34.0 (now - drag.lastFrameAt)
   maxSpeed = 0.58
-  maxFrameTime = Milliseconds 34.0
-  Milliseconds frameTime = clamp (Milliseconds 0.1) maxFrameTime elapsed
   Position start = press.start
   Pixels limit = dragThreshold press.input
   travel = position.y - start.y
   sideways = abs (position.x - start.x)
-  zone = min maxZoneHeight (height * zoneFraction)
+  zone = min 68.0 (height * 0.12)
   scrollBy gap = lerpClamped 0.0 (frameTime * maxSpeed) (1.0 - gap / zone)
   movement
     | not (isTouch press.input) || height <= 0.0 || abs travel <= max limit sideways = 0.0

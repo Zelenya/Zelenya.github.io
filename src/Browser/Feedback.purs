@@ -9,7 +9,6 @@ import Data.Foldable (for_, oneOfMap)
 import Data.Function (on)
 import Data.Int as Int
 import Data.Maybe (Maybe(..))
-import Data.Time.Duration (Milliseconds(..))
 import Effect (Effect)
 import Effect.Ref as Ref
 import Effect.Timer as Timer
@@ -52,48 +51,42 @@ create win config = do
   let
     { connections, elements, connectionElements, seed, reduced } = config
     -- Idle playback gives Care a short lead before the project drawing starts.
-    idleDuration = Milliseconds 1900.0
-    tapDuration = Milliseconds 1700.0
+    idleDuration = 1900
+    tapDuration = 1700
     viewportMargin = 12.0
     projects = (seededOrder seed (Array.filter (isProject <<< _.node) elements)).order
     moveToEnd entry order = Array.snoc (Array.deleteBy (eq `on` _.node) entry order) entry
+    toggleLines name matches enabled = for_ connectionElements \{ edge, line } ->
+      when (matches edge) $ setClass line name enabled
     playProject entry enabled = do
       setClass entry.item "playing" enabled
       for_ (findNode elements Care) \care -> setClass care.item "playing" enabled
-      for_ connectionElements \{ edge, line } ->
-        when (edge.child == entry.node) $ setClass line "playing" enabled
+      toggleLines "playing" (\edge -> edge.child == entry.node) enabled
     highlight node enabled = do
       let
         path = lineage connections node
+        traced edge = edge.parent == node || Array.elem edge.child path
       for_ (findNode elements node) \entry -> setClass entry.item "traced" enabled
-      for_ connectionElements \{ edge, line } ->
-        when (edge.parent == node || Array.elem edge.child path) $ setClass line "traced" enabled
+      toggleLines "traced" traced enabled
   -- A new gesture cancels the previous timer and clears its highlights
   clearCurrent <- Ref.new (pure unit)
   projectQueue <- Ref.new projects
   let
-    clearFeedback = do
-      cancel <- Ref.read clearCurrent
-      cancel
-      Ref.write (pure unit) clearCurrent
-    schedule (Milliseconds delay) action onCancel = do
-      timer <- Timer.setTimeout (Int.round delay) action
+    clearFeedback = join (Ref.read clearCurrent) *> Ref.write (pure unit) clearCurrent
+    schedule delay action onCancel = do
+      timer <- Timer.setTimeout delay action
       Ref.write (Timer.clearTimeout timer *> onCancel) clearCurrent
     -- Measure the interval between starts, including time spent playing the drawing
-    scheduleNext (Milliseconds elapsed) = unless reduced do
+    scheduleNext elapsed = unless reduced do
       hidden <- isHiddenImpl
       -- Scroll and focus can restore feedback while a scene is still active
       busy <- Element.matches (QuerySelector ".moving, .exploring-art, .exploring-play, .pencil")
         config.canvas
       unless (hidden || busy) do
         first <- Ref.read config.firstIdle
-        interval <-
-          if first
-          then pure 2000.0
-          else do
-            sample <- randomSeed
-            pure $ 4000.0 + Int.toNumber (unSeed sample `mod` 2001)
-        schedule (Milliseconds (interval - elapsed)) playNextProject (pure unit)
+        interval <- if first then pure 2000 else jitter <$> randomSeed
+        schedule (interval - elapsed) playNextProject (pure unit)
+    jitter sample = 4000 + unSeed sample `mod` 2001
     playNextProject = do
       height <- Int.toNumber <$> Window.innerHeight win
       order <- Ref.read projectQueue
@@ -103,7 +96,7 @@ create win config = do
           guard (rect.top > viewportMargin && rect.bottom < height - viewportMargin)
           pure entry
       runMaybeT (oneOfMap visibleProject order) >>= case _ of
-        Nothing -> scheduleNext mempty
+        Nothing -> scheduleNext 0
         Just entry -> do
           Ref.write false config.firstIdle
           Ref.write (moveToEnd entry order) projectQueue
@@ -115,16 +108,13 @@ create win config = do
       toggle true
       Ref.write (toggle false) clearCurrent
     highlightPath = case _ of
-      Nothing -> clearFeedback *> scheduleNext mempty
+      Nothing -> clearFeedback *> scheduleNext 0
       Just node -> activate (highlight node)
     -- Touch has no hover exit, so release the highlight after the longest clip
     tap node = do
       clearFeedback
       highlight node true
-      schedule tapDuration (clearFeedback *> scheduleNext mempty) (highlight node false)
-    highlightBranch node = do
-      let
-        branchConnections =
-          Array.filter (belongsToBranch connections node <<< _.edge.child) connectionElements
-      activate \enabled -> for_ branchConnections \{ line } -> setClass line "carried" enabled
+      schedule tapDuration (clearFeedback *> scheduleNext 0) (highlight node false)
+    highlightBranch node =
+      activate $ toggleLines "carried" (belongsToBranch connections node <<< _.child)
   pure { clearFeedback, highlightPath, highlightBranch, tap }

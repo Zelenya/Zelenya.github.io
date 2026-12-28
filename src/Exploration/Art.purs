@@ -3,7 +3,6 @@ module Exploration.Art (Step, Stroke, steps, wavePath, signature) where
 import Prelude
 
 import Data.Array as Array
-import Data.Foldable (intercalate)
 import Data.Int (toNumber)
 import Data.Maybe (Maybe(..))
 import Data.Number (pi, sin)
@@ -13,6 +12,7 @@ import Graph.Connections (Connections, edges, parentOf)
 import Graph.Geometry (Distance(..), Offset(..), Position(..), distanceBetween, offsetFrom)
 import Graph.Layout (Measured)
 import Graph.Model (Node(..))
+import Hylograph.Expr.Path.Generators (genPolylinePath)
 import Physics.Spacing (labelPadding)
 
 type Stroke = { from :: Measured, to :: Measured }
@@ -35,7 +35,7 @@ steps connections = map trace (Array.filter included (edges connections))
 
 -- Taper the wave at both ends so it meets the edge of each marker
 wavePath :: Stroke -> String
-wavePath { from, to } = "M" <> intercalate "L" (map point (Array.range 0 36))
+wavePath { from, to } = genPolylinePath (map point (Array.range 0 36))
   where
   Position start = from.bounds.marker
   Offset delta = offsetFrom from.bounds.marker to.bounds.marker
@@ -45,7 +45,7 @@ wavePath { from, to } = "M" <> intercalate "L" (map point (Array.range 0 36))
   amplitude = if from.node == Drawing then 3.0 else 9.0
   height = min 0.08 (amplitude / max 1.0 length)
 
-  point i = toString x <> " " <> toString y
+  point i = { x, y }
     where
     t = toNumber i / 36.0
     along = (inset + t * span) / max 1.0 length

@@ -125,8 +125,10 @@ initialPositions seed { width, height, viewport } graph =
   isDominantBranch node = graph.size node * 2 > Array.length nodes
   -- Break equal-size ties so Art and Play start on the same side of Care
   bySize a b = compare (graph.size b) (graph.size a) <> compare (b == Art) (a == Art)
-  children parent =
-    Array.sortBy bySize $ Array.filter (\node -> graph.parent node == Just parent) order
+  children parent
+    | graph.size parent == 1 = []
+    | otherwise =
+      Array.sortBy bySize $ Array.filter (\node -> graph.parent node == Just parent) order
   -- Leave room for the outer links to keep growing away from Care
   horizontalReach = width * 0.12
   verticalReach = height * if viewport == Mobile then 0.14 else 0.12

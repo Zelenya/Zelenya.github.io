@@ -1,4 +1,4 @@
-module Browser.View (View, Drawing, Page, setStyle, bindPage, useFallbackFont, createView) where
+module Browser.View (View, Drawing, Page, setStyle, bindPage, createView) where
 
 import Prelude
 
@@ -19,16 +19,7 @@ import Effect.Uncurried (EffectFn3, runEffectFn3)
 import Graph.Connections (Connections, edges, original, parentOf)
 import Graph.Connections as Connections
 import Graph.Entrance as Entrance
-import Graph.Geometry
-  ( Distance(..)
-  , NodeBounds
-  , Offset(..)
-  , Position(..)
-  , distanceBetween
-  , offsetFrom
-  , translate
-  , zeroOffset
-  )
+import Graph.Geometry (Distance(..), Offset(..), Position(..))
 import Graph.Geometry as Geometry
 import Graph.Layout (Canvas, Measured, Viewport)
 import Graph.Model (findNode, Connection, Node(..), describe, nodeForKey, nodes)
@@ -37,15 +28,8 @@ import Graph.Placement (LayoutMode(..), usesInitialCaption)
 import Physics.Composition (arrange)
 import Physics.Magnet as Magnet
 import Physics.Simulation (Environment)
-import Physics.Spacing
-  ( Placement
-  , Visibility(..)
-  , connectionOpacity
-  , connectionVisibility
-  , isCovered
-  , labelPadding
-  , opacity
-  )
+import Physics.Spacing (Placement, Visibility(..))
+import Physics.Spacing as Spacing
 import Random.LCG (Seed)
 import Web.DOM.Element (DOMRect, Element)
 import Web.DOM.Element as Element
@@ -90,29 +74,29 @@ foreign import setStylePropertyImpl :: EffectFn3 Element String String Unit
 setStyle :: Element -> String -> String -> Effect Unit
 setStyle element name value = runEffectFn3 setStylePropertyImpl element name value
 
-useFallbackFont :: Element -> Effect Unit
-useFallbackFont canvas = setStyle canvas "font-family" "sans-serif"
-
 find :: Element -> String -> MaybeT Effect Element
 find parent selector = MaybeT $ querySelector (QuerySelector selector) (Element.toParentNode parent)
 
-boundsFor :: { canvas :: DOMRect, marker :: DOMRect, label :: DOMRect } -> NodeBounds
-boundsFor { canvas, marker, label } = do
-  let
-    center rect = Position
-      { x: (rect.left + rect.right) / 2.0 - canvas.left
-      , y: (rect.top + rect.bottom) / 2.0 - canvas.top
-      }
-  Geometry.nodeBounds (center marker) (marker.width / 2.0)
-    { center: center label
-    , halfWidth: label.width / 2.0 + labelPadding
-    , halfHeight: label.height / 2.0 + labelPadding
+measureNode :: DOMRect -> NodeElement -> Effect Measured
+measureNode canvas { node, marker, label } = ado
+  dot <- Element.getBoundingClientRect marker
+  text <- Element.getBoundingClientRect label
+  in { node, bounds: Geometry.nodeBounds (center dot) (dot.width / 2.0) (caption text) }
+  where
+  center rect = Position
+    { x: (rect.left + rect.right) / 2.0 - canvas.left
+    , y: (rect.top + rect.bottom) / 2.0 - canvas.top
+    }
+  caption rect =
+    { center: center rect
+    , halfWidth: rect.width / 2.0 + Spacing.labelPadding
+    , halfHeight: rect.height / 2.0 + Spacing.labelPadding
     }
 
 setVisibility :: Element -> Visibility -> Effect Unit
 setVisibility element visibility = do
   let
-    level = opacity visibility
+    level = Spacing.opacity visibility
   setClass element "crowded" (visibility == Crowded)
   setStyle element "--visibility" (if level == 1.0 then "" else show level)
 
@@ -128,8 +112,8 @@ type NodeElement =
 
 atRest :: Placement
 atRest =
-  { nodeOffset: zeroOffset
-  , labelOffset: zeroOffset
+  { nodeOffset: Geometry.zeroOffset
+  , labelOffset: Geometry.zeroOffset
   , layer: 0
   , visibility: NoDelay 1.0
   , ring: Nothing
@@ -141,10 +125,13 @@ renderNode { item, drawn } next@{ nodeOffset, labelOffset, layer, visibility } =
   offset "translate" (\x y -> x <> " " <> y) previous.nodeOffset nodeOffset
   offset "--label-adjustment" (\x y -> "translate(" <> x <> ", " <> y <> ")") previous.labelOffset
     labelOffset
-  when (previous.layer /= layer) $ style "--layer" (if layer == 0 then "" else show layer)
+  when (previous.layer /= layer) do
+    style "--layer" (if layer == 0 then "" else show layer)
+    setClass item "destination" (layer == Spacing.destinationLayer)
+    when (previous.layer == Spacing.destinationLayer) $ style "--lean" ""
   when (previous.visibility /= visibility) do
     setVisibility item visibility
-    setClass item "covered" (isCovered visibility)
+    setClass item "covered" (Spacing.isCovered visibility)
   when (previous.ring /= next.ring) do
     when (isJust previous.ring /= isJust next.ring) $ setClass item "wave" (isJust next.ring)
     style "--wake" (maybe "" (px <<< _.inset) next.ring)
@@ -155,7 +142,7 @@ renderNode { item, drawn } next@{ nodeOffset, labelOffset, layer, visibility } =
   px n = show n <> "px"
   style name value = setStyle item name value
   offset name fmt prev nextOffset@(Offset { x, y }) = when (prev /= nextOffset)
-    $ style name (if nextOffset == zeroOffset then "" else fmt (px x) (px y))
+    $ style name (if nextOffset == Geometry.zeroOffset then "" else fmt (px x) (px y))
 
 type LinePose =
   { start :: Position
@@ -175,7 +162,6 @@ newtype Page =
     , announce :: String -> Effect Unit
     , elements :: Array NodeElement
     , lines :: Array LineElement
-    , select :: Maybe Node -> Effect Unit
     , firstIdle :: Ref.Ref Boolean
     }
 
@@ -188,11 +174,9 @@ bindPage canvas = runMaybeT do
   elements <- for nodes bindNode
   lines <- for (edges original) (bindLine svg)
   firstIdle <- lift $ Ref.new true
-  destination <- lift $ Ref.new Nothing
   let
     announce = flip DOM.setTextContent (Element.toNode status)
-    select = selectDestination elements destination
-  pure $ Page { canvas, svg, careButton, announce, elements, lines, select, firstIdle }
+  pure $ Page { canvas, svg, careButton, announce, elements, lines, firstIdle }
   where
   bindNode node = do
     item <- find canvas ("#" <> (describe node).key)
@@ -231,41 +215,20 @@ bindPage canvas = runMaybeT do
     drawn <- lift $ Ref.new Nothing
     pure { child, line, drawn }
 
-  selectDestination elements destination next = do
-    previous <- Ref.read destination
-    when (previous /= next) do
-      for_ (previous >>= findNode elements) \old -> do
-        setClass old.item "destination" false
-        setStyle old.item "--lean" ""
-      for_ (next >>= findNode elements) \new -> setClass new.item "destination" true
-      Ref.write next destination
-
-measureNode :: DOMRect -> NodeElement -> Effect Measured
-measureNode canvas entry = ado
-  marker <- Element.getBoundingClientRect entry.marker
-  label <- Element.getBoundingClientRect entry.label
-  in { node: entry.node, bounds: boundsFor { canvas, marker, label } }
-
 type Endpoint = { node :: Node, marker :: Position, item :: Element, drawn :: Ref.Ref Placement }
 
-prepareEntrance :: Array Endpoint -> Array { line :: Element, edge :: Connection } -> Effect Unit
-prepareEntrance endpoints links = for_ links \{ line, edge } ->
-  for_ (findNode endpoints edge.child) \target ->
-    for_ (Entrance.plan marker edge.parent target.marker) \part -> do
-      let
-        Position start = part.start
-        Offset drift = part.drift
-      setStyle line "transform-origin" (show start.x <> "px " <> show start.y <> "px")
-      setStyle target.item "--drift"
-        ("translate(" <> show drift.x <> "px," <> show drift.y <> "px)")
-      setStyle line "--travel" (time part.duration)
-      case part.timing of
-        Entrance.WithGreeting -> pure unit
-        Entrance.Branch { departure, arrival } -> do
-          branchTime line "--departure" departure
-          branchTime target.item "--arrival" arrival
+prepareEntrance :: Array Endpoint -> Element -> Endpoint -> Endpoint -> Effect Unit
+prepareEntrance endpoints line source target = do
+  setStyle line "transform-origin" (show start.x <> "px " <> show start.y <> "px")
+  setStyle target.item "--drift" ("translate(" <> show drift.x <> "px," <> show drift.y <> "px)")
+  setStyle line "--travel" (time part.duration)
+  unless (source.node == Jay) do
+    branchTime line "--departure" part.departure
+    branchTime target.item "--arrival" (part.departure <> part.duration)
   where
-  marker node = _.marker <$> findNode endpoints node
+  Position start = source.marker
+  part = Entrance.plan endpoints source target
+  Offset drift = part.drift
   time (Milliseconds ms) = show ms <> "ms"
   branchTime element name delay =
     setStyle element name ("calc(var(--branch-start) + " <> time delay <> ")")
@@ -275,57 +238,52 @@ leanToward :: Element -> Position -> Position -> Effect Unit
 leanToward item marker held = setStyle item "--lean" (axis pull.x <> " " <> axis pull.y)
   where
   goal = Magnet.attract { marker, target: held }
-  Offset pull = Geometry.scale 0.55 (offsetFrom marker goal)
+  Offset pull = Geometry.scale 0.55 (Geometry.offsetFrom marker goal)
   axis n = "calc(-50% + " <> show n <> "px)"
 
 prepareConnection ::
   Environment ->
   Array Endpoint ->
+  Boolean ->
   LineElement ->
   Connection ->
   MaybeT Effect (Maybe Connection -> Effect Unit)
-prepareConnection { viewport, reduced } endpoints { line, drawn } { child, parent } = do
+prepareConnection { viewport, reduced } endpoints entering { line, drawn } { child, parent } = do
   source <- MaybeT $ pure $ findNode endpoints parent
   target <- MaybeT $ pure $ findNode endpoints child
-  let
-    restLength = distanceBetween source.marker target.marker
-    stretchOpacity = connectionOpacity viewport { fromCare, restLength }
-  lift $ setClass line "care-connection" fromCare
-  pure (render source target stretchOpacity)
+  lift do
+    setClass line "care-connection" fromCare
+    when entering $ prepareEntrance endpoints line source target
+    let
+      restLength = Geometry.distanceBetween source.marker target.marker
+      stretch = Spacing.connectionOpacity viewport { fromCare, restLength }
+    pure \preview -> do
+      let
+        joining = preview >>= \e ->
+          if e.child == child then findNode endpoints e.parent else Nothing
+        origin = fromMaybe source joining
+        selected = isJust joining
+      from <- Ref.read origin.drawn
+      to <- Ref.read target.drawn
+      previous <- Ref.read drawn
+      let
+        start = Geometry.translate origin.marker from.nodeOffset
+        end = Geometry.translate target.marker to.nodeOffset
+        visibility = Spacing.connectionVisibility from.visibility to.visibility
+        factor = stretch (Geometry.distanceBetween start end)
+        next = { start, end, selected, factor, visibility }
+        changed :: forall a. Eq a => (LinePose -> a) -> Boolean
+        changed get = maybe true (\old -> get old /= get next) previous
+      when (selected && not reduced && origin.node /= Care) $ leanToward origin.item start end
+      when (changed _.selected) $ setClass line "joining" selected
+      when (changed _.start) $ point "1" start
+      when (changed _.end) $ point "2" end
+      when (changed _.visibility) $ setVisibility line visibility
+      when (changed _.factor)
+        $ setStyle line "--stretch" (if factor == 1.0 then "" else show factor)
+      Ref.write (Just next) drawn
   where
   fromCare = parent == Care
-  render source target stretchOpacity preview = do
-    from <- Ref.read origin.drawn
-    to <- Ref.read target.drawn
-    previous <- Ref.read drawn
-    let
-      start = translate origin.marker from.nodeOffset
-      end = translate target.marker to.nodeOffset
-    when (selected && not reduced && origin.node /= Care) $ leanToward origin.item start end
-    update previous
-      { start
-      , end
-      , selected
-      , factor: stretchOpacity (distanceBetween start end)
-      , visibility: connectionVisibility from.visibility to.visibility
-      }
-    where
-    joining = preview >>= \e -> if e.child == child then findNode endpoints e.parent else Nothing
-    origin = fromMaybe source joining
-    selected = isJust joining
-
-  update previous next = do
-    changed _.selected $ setClass line "joining" next.selected
-    changed _.start $ point "1" next.start
-    changed _.end $ point "2" next.end
-    changed _.visibility $ setVisibility line next.visibility
-    changed _.factor
-      $ setStyle line "--stretch" (if next.factor == 1.0 then "" else show next.factor)
-    Ref.write (Just next) drawn
-    where
-    changed :: forall a. Eq a => (LinePose -> a) -> Effect Unit -> Effect Unit
-    changed get = when (maybe true (\old -> get old /= get next) previous)
-
   point suffix (Position p) = do
     Element.setAttribute ("x" <> suffix) (show p.x) line
     Element.setAttribute ("y" <> suffix) (show p.y) line
@@ -341,7 +299,7 @@ positionNode { item } measured@{ bounds } = do
   set "--label-y" labelOffset.y
   where
   Position p = bounds.marker
-  Offset labelOffset = offsetFrom bounds.marker bounds.label.center
+  Offset labelOffset = Geometry.offsetFrom bounds.marker bounds.label.center
   set name value = setStyle item name (show value <> "px")
 
 canReuseLayout :: Canvas -> Canvas -> Boolean
@@ -358,8 +316,8 @@ scaleNode before after old { node, bounds } = do
     Position p = old.bounds.marker
     point =
       Position { x: p.x * (after.width / before.width), y: p.y * (after.height / before.height) }
-    labelOffset = offsetFrom old.bounds.marker old.bounds.label.center
-    label = bounds.label { center = translate point labelOffset }
+    labelOffset = Geometry.offsetFrom old.bounds.marker old.bounds.label.center
+    label = bounds.label { center = Geometry.translate point labelOffset }
   { node, bounds: Geometry.nodeBounds point bounds.radius label }
 
 createView ::
@@ -379,7 +337,7 @@ createView (Page page) settings requested = runMaybeT do
   prepare { win, area, initialScroll, drawing }
   where
   { viewport, reduced, seed, previousGraph } = settings
-  { canvas, elements, careButton, announce, lines, select, firstIdle } = page
+  { canvas, elements, careButton, announce, lines, firstIdle } = page
 
   -- Current and restore positions always share the same canvas and measurements
   layout area size = case requested of
@@ -407,11 +365,12 @@ createView (Page page) settings requested = runMaybeT do
 
   prepare { win, area, initialScroll, drawing } = do
     -- Both arrays follow the authored child order, even after a reconnection
-    renderLines <- Array.zipWithA (prepareConnection environment endpoints) lines links
+    let
+      entering = not (reduced || isJust requested)
+    renderLines <- Array.zipWithA (prepareConnection environment endpoints entering) lines links
     feedback <- lift $ Feedback.create win
       { canvas, connections, elements, connectionElements, seed, reduced, firstIdle }
     lift do
-      unless (reduced || isJust requested) $ prepareEntrance endpoints connectionElements
       setClass canvas "rearranged" rearranged
       for_ (Array.zipWith positionNode elements nodeBounds) identity
       invite false
@@ -435,7 +394,7 @@ createView (Page page) settings requested = runMaybeT do
       , announce
       , invite
       , hold: hold feedback
-      , release: feedback.clearFeedback *> select Nothing *> clearDrag
+      , release: feedback.clearFeedback *> clearDrag
       , render: render renderLines
       , rest: rest renderLines
       , beginReturn
@@ -472,7 +431,7 @@ createView (Page page) settings requested = runMaybeT do
         Towards arrow -> do
           markers <- for endpoints \entry -> do
             pose <- Ref.read entry.drawn
-            pure { node: entry.node, marker: translate entry.marker pose.nodeOffset }
+            pure { node: entry.node, marker: Geometry.translate entry.marker pose.nodeOffset }
           pure (nearest arrow node markers)
       for_ (target >>= findNode elements) _.focus
       -- Focusing the active button again won't scroll it into view
@@ -510,7 +469,6 @@ createView (Page page) settings requested = runMaybeT do
       markDrag (Just node) availableParents
     clearDrag = markDrag Nothing []
     render renderLines preview placements = do
-      select (map _.parent preview)
       for_ (Array.zipWith renderNode elements placements) identity
       for_ renderLines \draw -> draw preview
     rest renderLines = do

@@ -29,6 +29,20 @@ runTests :: Effect Unit
 runTests = do
   log "Branch placement preserves Care, separation and visible connections"
   quickCheckGen' 100 branchPlacement
+
+  log "A losing layout returns the complete incumbent, but equal severity can still win"
+  let
+    place = placeGraph Fresh canvas (branches original) (Pixels 100.0)
+    -- Care is fixed outside the canvas, so the first completed node already has NoRoom.
+    blocked = [ at Care 0.0 0.0, at Art 120.0 300.0 ]
+    full = place blocked
+    best = place fixed
+    tied = best { worst = NoRoom, issues = full.issues + 1 }
+    retry previous =
+      Placement.placeCandidate (Just previous) canvas (branches original) (Pixels 100.0) blocked
+  quickCheck' 1 $ best.worst < full.worst && retry best == best <?> "Returned a partial layout"
+  quickCheck' 1 $ retry tied == full <?> "Discarded a layout with fewer issues"
+
   log "Reconnecting a branch keeps its neighbours still"
   withEdits [ link Design Art ] \graph -> do
     let

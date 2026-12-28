@@ -103,7 +103,7 @@ type ActiveDrag =
   , preview :: Maybe Spacing.ConnectionPreview
   }
 
-data Phase = Idle | Pressed Node Press PressOrigin | Dragging ActiveDrag | Settling Sim.Settling
+data Phase = Free | Pressed Node Press PressOrigin | Dragging ActiveDrag
 
 readBrowserSnapshot :: Window.Window -> Effect BrowserSnapshot
 readBrowserSnapshot win = ado
@@ -291,7 +291,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
   layout@{ connections, originalBounds } = view.drawing
   environment = view.environment
   home = Sim.prepare environment layout.bounds
-  idle = { phase: Idle, world: home }
+  idle = { phase: Free, world: home }
 
   initialize { exploration, previousPointer, state, pendingFrame } = do
     case previous of
@@ -303,9 +303,8 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
           let
             fixed = JustDraw <$ departure
             world = Sim.retarget { previous: source, destination: home, fixed }
-            settling = Sim.startSettling (Milliseconds now) world
           view.beginReturn
-          render (Settling settling) world
+          render Free (Sim.startSettling (Milliseconds now) world)
           requestFrame
     for_ (previous >>= _.departure) exploration.fly
     pure
@@ -318,7 +317,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
       , scrolled
       , cycle
       , activate
-      , tap: \node -> whenFree unit \_ _ -> view.feedback.tap node
+      , tap: \node -> whenFree unit \_ -> view.feedback.tap node
       , dismiss: exploration.cancel
       , travel
       , dispose
@@ -355,7 +354,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
         for_ lastPoint \from -> do
           let
             next = Sim.hover world (Milliseconds now) from local
-          save Idle next
+          save Free next
           when (Sim.animating next) requestFrame
       where
       moves = Event.type_ (Pointer.toEvent event) == PointerEvents.pointermove
@@ -365,11 +364,11 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
     tick snapshot = do
       { phase, world } <- Ref.read state
       case phase of
-        Idle -> tickHover phase world
-        Pressed _ _ FromIdle -> tickHover phase world
+        Free -> animate phase world (Sim.tick now world)
+        Pressed _ _ FromIdle -> animate phase world (Sim.tick now world)
         Pressed _ _ DuringSettling -> do
           let
-            next = Sim.continueReturn now world
+            next = Sim.tick now world
           render phase next
           when (Sim.returning next) requestFrame
         Dragging active@{ press, movement, preview, branch } -> do
@@ -389,24 +388,19 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
           save (Dragging tracked) pose
           view.render connection (map (maybe _.pose Spacing.highlight target) items)
           when (step.tracking || Sim.animating pose) requestFrame
-        Settling settling -> case Sim.settle now settling world of
-          -- Tab may have moved focus to a different branch during the return
-          Nothing -> reset *> view.revealFocus
-          Just next -> render phase next *> requestFrame
       where
       now = Milliseconds snapshot.now
-      tickHover phase world =
-        if Sim.animating next
-        then render phase next *> requestFrame
-        else save phase next *> view.rest
-        where
-        next = Sim.tickHover world now
+      animate phase world next
+        -- Tab may have moved focus to a different branch during the return.
+        | Sim.returning world && not (Sim.returning next) = reset *> view.revealFocus
+        | Sim.animating next = render phase next *> requestFrame
+        | otherwise = save phase next *> view.rest
 
     updateDrag now scrollY world { branch, press, movement, preview } = do
       next <-
         Sim.drag world { now: time, pointer, elapsed: step.elapsed, target: map _.node preview }
       let
-        pose = Sim.continueReturn time next
+        pose = if Sim.returning next then Sim.tick time next else next
         items = Sim.placements pose
       pure { pose, items, target: targetFor items, step }
       where
@@ -433,36 +427,29 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
       case phase of
         Dragging active -> when (snapshot.scrollY /= active.movement.scrollY) requestFrame
         Pressed _ _ _ -> pure unit
-        Settling _ -> pure unit
-        Idle -> view.restoreFeedback
-    whenIdle action = do
-      { phase } <- Ref.read state
-      case phase of
-        Idle -> action view
-        Pressed _ _ _ -> pure unit
-        Dragging _ -> pure unit
-        Settling _ -> pure unit
-    -- A branch can be picked up again mid-return, but only one pointer owns it at a time
-    whenFree :: forall a. a -> (Sim.World -> Maybe Sim.Settling -> Effect a) -> Effect a
+        Free -> whenIdle _.restoreFeedback
+    whenIdle action = whenFree unit \world -> unless (Sim.returning world) (action view)
+    -- A branch can be picked up again mid-return, but only one pointer owns it at a time.
+    whenFree :: forall a. a -> (Sim.World -> Effect a) -> Effect a
     whenFree blocked action = do
       { phase, world } <- Ref.read state
       case phase of
-        Idle -> action world Nothing
-        Settling settling -> action world (Just settling)
+        Free -> action world
         Pressed _ _ _ -> pure blocked
         Dragging _ -> pure blocked
-    down node press = whenFree false \world settling -> do
+    down node press = whenFree false \world -> do
       clearPreviousPointer
       Ref.write false suppressClick
-      when (node /= Care && Gesture.isTouch press.input) view.feedback.clearFeedback
-      when (node /= Care) case settling of
-        -- Wait for a drag so a tap lets the ripple finish
-        Nothing -> save (Pressed node press FromIdle) world
-        Just _ -> do
+      when (node /= Care) do
+        when (Gesture.isTouch press.input) view.feedback.clearFeedback
+        if Sim.returning world
+        then do
           let
-            grabbed = Sim.grab connections node settling world
+            grabbed = Sim.grab connections node world
           save (Pressed node press DuringSettling) grabbed
           unless (Sim.returning grabbed) cancelFrame
+        -- Wait for a drag so a tap lets the ripple finish.
+        else save (Pressed node press FromIdle) world
       pure (node /= Care)
 
     describeMove { child, parent } =
@@ -478,9 +465,9 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
           bounds = moveBranch layout.canvas next child layout.bounds
         change departure world next bounds (describeMove { child, parent })
         pure true
-    cycle child step = whenFree false \world _ ->
+    cycle child step = whenFree false \world ->
       maybe (pure false) (connect Nothing world child) (cycleParent connections child step)
-    travel direction = whenFree false \world _ -> do
+    travel direction = whenFree false \world -> do
       stack <- Ref.read history
       case History.step direction layout stack of
         Nothing -> pure false
@@ -496,7 +483,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
       Just Art, Just Play -> exploration.departure
       Just Play, Just Art -> exploration.departure
       _, _ -> pure Nothing
-    activate node = whenFree unit \world _ -> exploration.inviting >>= choose world
+    activate node = whenFree unit \world -> exploration.inviting >>= choose world
       where
       choose world inviting
         | inviting && (node == Art || node == Care) = do
@@ -526,7 +513,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
         Pressed _ press origin -> when (matches press) do
           when (reason == Cancelled) $ Ref.write true suppressClick
           case origin of
-            FromIdle -> save Idle world *> view.restoreFeedback
+            FromIdle -> save Free world *> view.restoreFeedback
             DuringSettling -> release world
         Dragging active@{ branch, press, movement } -> when (matches press) do
           -- Only flush unseen input. An extra physics step can change the visible target.
@@ -544,10 +531,9 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
           unless joined do
             unless environment.reduced $ view.render Nothing (map _.pose (Sim.placements pose))
             release pose
-        Idle -> do
+        Free -> unless (Sim.returning world) do
           clearPreviousPointer
           when (not (isJust id) && Sim.animating world) reset
-        Settling _ -> pure unit
       where
       matches press = maybe true (samePointer press.pointerId) id
       release pose = do
@@ -555,10 +541,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
         if environment.reduced
         then reset
         else do
-          let
-            released = Sim.release Nothing pose
-            settling = Sim.startSettling (Milliseconds now) released
-          save (Settling settling) released
+          save Free (Sim.startSettling (Milliseconds now) (Sim.release Nothing pose))
           requestFrame
 
     move event position snapshot = do
@@ -573,7 +556,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
               branch = { node, availableParents: availableParents connections node }
               movement = Gesture.startDrag position snapshot.now snapshot.scrollY
               grabbed = case origin of
-                FromIdle -> Sim.grab connections node Nothing world
+                FromIdle -> Sim.grab connections node world
                 DuringSettling -> world
             exploration.cancel
             view.hold node branch.availableParents
@@ -581,8 +564,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
         Dragging active@{ press, movement } ->
           when (fromOwner press && Gesture.shouldMove press movement position snapshot.now) do
             advance world (active { movement = movement { position = position } })
-        Settling _ -> pure unit
-        Idle -> hover world event position snapshot
+        Free -> unless (Sim.returning world) $ hover world event position snapshot
       where
       id = Pointer.pointerId event
       fromOwner press = samePointer press.pointerId id
@@ -594,8 +576,7 @@ createHandlers { window: win, suppressClick, history, redraw, previous, view } =
       { phase } <- Ref.read state
       case phase of
         Pressed _ _ _ -> Ref.write true suppressClick
-        Idle -> pure unit
+        Free -> pure unit
         Dragging _ -> pure unit
-        Settling _ -> pure unit
       view.rest
       view.feedback.clearFeedback

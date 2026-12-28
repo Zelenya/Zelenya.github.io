@@ -3,6 +3,7 @@ module Graph.Placement
   , LayoutIssue(..)
   , LayoutResult
   , placeGraph
+  , placeCandidate
   , moveBranch
   , previewLanding
   , shuffle
@@ -17,7 +18,7 @@ import Prelude
 
 import Control.Alternative (guard)
 import Data.Array as Array
-import Data.Foldable (and, any, foldl, foldMap)
+import Data.Foldable (and, any, foldl, foldM, foldMap)
 import Data.Int (toNumber)
 import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Monoid.Additive (Additive(..))
@@ -292,7 +293,7 @@ shuffle seed canvas measured = foldl tryMove initial options.candidates
     guard (size child + carried <= 4)
     next <- reconnect connections edge
     let
-      result = place (Branch child Quick) canvas (branches next) (Pixels spacing) layout
+      result = place (Branch child Quick) Nothing canvas (branches next) (Pixels spacing) layout
     guard (result.worst == Clear)
     guard (and (Array.zipWith nearby layout result.layout))
     pure { connections: next, layout: result.layout, moves: Array.snoc moves edge }
@@ -308,7 +309,7 @@ previewLanding canvas measured = do
 
 placeBranch :: Canvas -> Connections -> Node -> Array Measured -> Effort -> LayoutResult
 placeBranch canvas connections child measured effort =
-  place (Branch child effort) canvas (branches connections) spacing measured
+  place (Branch child effort) Nothing canvas (branches connections) spacing measured
   where
   spacing = Pixels (branchSpacing canvas measured)
 
@@ -323,17 +324,28 @@ moveBranch canvas connections child measured =
   result = if first.worst == Clear then first else betterLayout first (attempt Thorough)
 
 placeGraph :: LayoutMode -> Canvas -> Branches -> Distance -> Array Measured -> LayoutResult
-placeGraph mode = place (Standard mode)
+placeGraph mode = place (Standard mode) Nothing
 
-place :: Search -> Canvas -> Branches -> Distance -> Array Measured -> LayoutResult
-place search canvas@{ viewport } graph (Pixels spacing) measured =
-  { worst: result.worst, issues: result.issues, layout }
+placeCandidate ::
+  Maybe LayoutResult -> Canvas -> Branches -> Distance -> Array Measured -> LayoutResult
+placeCandidate = place (Standard Fresh)
+
+place ::
+  Search -> Maybe LayoutResult -> Canvas -> Branches -> Distance -> Array Measured -> LayoutResult
+place search previous canvas@{ viewport } graph (Pixels spacing) measured = case previous of
+  Nothing -> finish (foldl add reserved ordered)
+  Just best -> fromMaybe best (finish <$> foldM step reserved ordered)
+    where
+    -- Severity can only increase. Ties can still win on issue count.
+    step plan item = if next.worst > best.worst then Nothing else Just next
+      where
+      next = add plan item
   where
-  contact = inContactGroup graph
   -- Jay's group goes first so we can reserve space around it
-  order a b = compare (contact b.node) (contact a.node)
-    <> compare (graph.size b.node) (graph.size a.node)
-    <> compare b.bounds.label.halfWidth a.bounds.label.halfWidth
+  priority item@{ node } = { item, contact: inContactGroup graph node, size: graph.size node }
+  order a b = compare b.contact a.contact
+    <> compare b.size a.size
+    <> compare b.item.bounds.label.halfWidth a.item.bounds.label.halfWidth
   margin = spacing * 0.42
   pad box = box { halfWidth = box.halfWidth + margin, halfHeight = box.halfHeight + margin }
   parentOfItem plan node = graph.parent node >>= findNode plan.placed
@@ -350,28 +362,30 @@ place search canvas@{ viewport } graph (Pixels spacing) measured =
     caption = captionBox search node bounds.label
     edge = parentOfItem plan node <#> \p -> { start: p.bounds.marker, end: bounds.marker }
   inset = if viewport == Mobile then 9.0 else min 28.0 (canvas.width * 0.016)
-  add plan item = reserve plan (item { bounds = bounds }) issue
+  add plan { item, contact, size } = reserve plan (item { bounds = bounds }) issue
     where
     parent = parentOfItem plan item.node
     separation
-      | contact item.node = spacing * 0.75
+      | contact = spacing * 0.75
       | Branch _ _ <- search = spacing
       -- Keep enough room for labels on branches deepened by reconnecting
       | otherwise = spacing * 2.0 / toNumber (min 4 (Array.length (graph.path item.node)))
     region = regionFor canvas graph item.node
     rules = { viewport, search, region, margin: inset, spacing: separation }
     children
-      | search == Standard Fresh && graph.size item.node > 1 = map (_.bounds >>> _.marker)
+      | search == Standard Fresh && size > 1 = map (_.bounds >>> _.marker)
         $ Array.filter (\child -> graph.parent child.node == Just item.node) measured
       | otherwise = []
     { marker, label, issue } = placeNode rules plan parent children item
     bounds = Geometry.nodeBounds marker item.bounds.radius label
-  movable item = case search of
+  movable { item } = case search of
     Standard _ -> true
     Branch child _ -> Array.elem child (graph.path item.node)
-  { yes: ordered, no: fixed } = Array.partition movable (Array.sortBy order measured)
+  sorted = Array.sortBy order (map priority measured)
+  { yes: ordered, no: fixed } = Array.partition movable sorted
   empty = { worst: Clear, issues: 0, boxes: [], lines: [], placed: [] }
-  keep plan item = reserve plan item Clear
+  keep plan { item } = reserve plan item Clear
   reserved = foldl keep empty fixed
-  result = foldl add reserved ordered
-  layout = measured <#> \item -> fromMaybe item (findNode result.placed item.node)
+  finish plan = { worst: plan.worst, issues: plan.issues, layout: map placed measured }
+    where
+    placed item = fromMaybe item (findNode plan.placed item.node)

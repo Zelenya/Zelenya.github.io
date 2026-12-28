@@ -36,7 +36,8 @@ const { window } = parseHTML(`<!doctype html>
   <meta name="twitter:title" content="${title}">
   <meta name="twitter:description" content="${description}">
   <link rel="icon" href="img/refresh.png">
-  <link rel="preload" as="image" href="img/pics/back.webp">
+  <link rel="preload" as="image" href="img/pics/care.webp" fetchpriority="high" media="(scripting: enabled)">
+  <link rel="preload" as="image" href="img/pics/back.webp" fetchpriority="low">
   <script>
     const root = document.documentElement.classList
     root.add('starting', 'introducing')
@@ -74,7 +75,7 @@ for (const link of window.document.querySelectorAll('li.link')) {
 
 rmSync('dist', { recursive: true, force: true })
 mkdirSync('dist')
-for (const entry of ['CNAME', 'favicon.ico', 'css', 'img', 'fonts', 'js', 'legacy.html']) {
+for (const entry of ['CNAME', 'favicon.ico', 'css', 'img', 'fonts']) {
   cpSync(entry, `dist/${entry}`, { recursive: true })
 }
 await build({

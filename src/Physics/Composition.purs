@@ -5,7 +5,7 @@ import Prelude
 import Data.Array as Array
 import Data.Foldable (for_)
 import Data.Int (toNumber)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe)
 import Data.Nullable (null, notNull)
 import Effect (Effect)
 import Exploration.Play as Play
@@ -13,7 +13,8 @@ import Graph.Connections (Connections, original)
 import Graph.Geometry (Distance(..), Position(..))
 import Graph.Layout (Branches, Canvas, Measured, branches, initialPositions)
 import Graph.Model (findNode, Node(..))
-import Graph.Placement (LayoutIssue(..), LayoutMode(..), betterLayout, branchSpacing, placeGraph)
+import Graph.Placement
+  (LayoutIssue(..), LayoutMode(..), betterLayout, branchSpacing, placeCandidate, placeGraph)
 import Hylograph.Forces.ManyBody as ManyBody
 import Hylograph.Forces.Random as Random
 import Hylograph.Forces.Tick as Tick
@@ -22,7 +23,7 @@ import Random.LCG (Seed, lcgNext)
 
 arrange :: LayoutMode -> Seed -> Canvas -> Connections -> Array Measured -> Effect (Array Measured)
 arrange mode seed canvas connections measured = case mode of
-  Fresh -> tryLayout seed >>= findBestLayout 1 (lcgNext seed)
+  Fresh -> tryLayout Nothing seed >>= findBestLayout 1 (lcgNext seed)
   -- Keep an edited layout on small resizes as long as every node still fits
   Rebalance -> if scaled.worst < rebuildAt then pure scaled.layout else findBestLayout 0 seed scaled
     where
@@ -31,16 +32,16 @@ arrange mode seed canvas connections measured = case mode of
   where
   spacing = Pixels (branchSpacing canvas measured)
   graph = branches connections
-  tryLayout candidateSeed = do
+  tryLayout previous candidateSeed = do
     settled <- settle canvas graph spacing measured candidateSeed
     let
-      result = placeGraph Fresh canvas graph spacing settled
+      result = placeCandidate previous canvas graph spacing settled
     pure $ if crowded result then result { worst = Crowded } else result
   crowded result =
     result.worst == Clear && connections == original && not (Play.hasRoom canvas result.layout)
   findBestLayout tried candidateSeed best
     | best.worst /= Clear && tried < 24 = do
-      result <- tryLayout candidateSeed
+      result <- tryLayout (Just best) candidateSeed
       findBestLayout (tried + 1) (lcgNext candidateSeed) (betterLayout best result)
     | otherwise = pure best.layout
 

@@ -41,8 +41,6 @@ type Controls =
   , cancel :: Effect Unit
   }
 
-data Active = Idle | Inviting (Effect Unit) | Playing Timer.TimeoutId (Effect Unit)
-
 -- Keep the branch in view with 12px of space, centering it if it cannot fit
 scrollOffset :: { top :: Number, height :: Number } -> Array Measured -> Distance
 scrollOffset viewport group =
@@ -61,7 +59,7 @@ create :: View -> Effect Controls
 create view = do
   win <- window
   document <- HTMLDocument.toDocument <$> Window.document win
-  active <- Ref.new Idle
+  active <- Ref.new idle
   setClass canvas "art-connected" joined
   unless joined $ setClass canvas "art-explored" false
   let
@@ -72,7 +70,7 @@ create view = do
   pure
     { art
     , play
-    , inviting: isInvitation <$> Ref.read active
+    , inviting: _.inviting <$> Ref.read active
     , departure
     , fly: pencil session
     , cancel: cancel active
@@ -99,21 +97,14 @@ create view = do
     , duration: 1450
     }
 
-  isInvitation = case _ of
-    Idle -> false
-    Inviting _ -> true
-    Playing _ _ -> false
-
+  idle = { inviting: false, clear: pure unit }
   cancel active = do
-    Ref.read active >>= case _ of
-      Idle -> pure unit
-      Inviting clear -> clear
-      Playing timer clear -> Timer.clearTimeout timer *> clear
-    Ref.write Idle active
-
+    current <- Ref.read active
+    current.clear
+    Ref.write idle active
   timed active duration clear = do
     timer <- Timer.setTimeout duration (cancel active)
-    Ref.write (Playing timer clear) active
+    Ref.write { inviting: false, clear: Timer.clearTimeout timer *> clear } active
 
   -- Read the visible pencil before teardown so a reversal starts mid-arc
   departure = for (view.itemFor JustDraw) \item -> ado
@@ -197,7 +188,7 @@ create view = do
       let
         clear = showBranch paths false
       if inviting
-      then Ref.write (Inviting clear) active
+      then Ref.write { inviting, clear } active
       else do
         -- Paths wait for moving nodes to settle before the first frame
         moving <- Element.matches (QuerySelector ".moving") canvas
