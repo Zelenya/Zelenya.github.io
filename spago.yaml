@@ -1,0 +1,37 @@
+package:
+  name: zelenya
+  dependencies:
+    - arrays
+    - control
+    - datetime
+    - effect
+    - foldable-traversable
+    - functions
+    - hylograph-forces
+    - hylograph-selection
+    - hylograph-transitions
+    - integers
+    - js-timers
+    - lcg
+    - lists
+    - maybe
+    - nullable
+    - numbers
+    - prelude
+    - refs
+    - transformers
+    - tuples
+    - web-dom
+    - web-events
+    - web-html
+    - web-pointerevents
+    - web-uievents
+  test:
+    main: Test.Main
+    dependencies:
+      - console
+      - quickcheck
+      - strings
+workspace:
+  packageSet:
+    registry: 88.0.0

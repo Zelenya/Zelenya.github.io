@@ -1,0 +1,30 @@
+{
+  "name": "zelenya-com",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.5",
+    "npm": ">=11.16.0"
+  },
+  "scripts": {
+    "format": "iris format --write",
+    "format:check": "iris format --check",
+    "test": "spago test",
+    "build": "spago build && node build.mjs",
+    "build:dev": "spago build && node build.mjs --dev",
+    "preview": "python3 -m http.server 4173 --bind 127.0.0.1 --directory dist",
+    "dev": "npm run build:dev && npm run preview"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "linkedom": "0.18.15",
+    "purescript": "0.15.17",
+    "spago": "1.0.6"
+  },
+  "allowScripts": {
+    "cpu-features": false,
+    "purescript@0.15.17": true,
+    "ssh2": false,
+    "esbuild@0.28.2": true
+  }
+}

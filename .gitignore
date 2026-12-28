@@ -1,1 +1,7 @@
 .DS_Store
+.context/
+.spago/
+node_modules/
+output/
+dist/
+/index.html
