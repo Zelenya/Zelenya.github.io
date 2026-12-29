@@ -9,6 +9,7 @@
             "control",
             "datetime",
             "effect",
+            "either",
             "foldable-traversable",
             "functions",
             "hylograph-forces",
@@ -35,6 +36,7 @@
         "test": {
           "dependencies": [
             "console",
+            "enums",
             "quickcheck",
             "strings"
           ]

@@ -71,31 +71,30 @@ newtype World =
     }
 
 prepare :: Environment -> Array Measured -> World
-prepare environment measured = do
-  let
-    padding = 4.0
-    region =
-      Contain.rectangle padding padding (environment.width - padding) (environment.height - padding)
-    body index { node, bounds } =
-      { index
-      , node
-      , home: bounds
-      , labelAdjustment: Spacing.noAdjustment
-      , labelShift: zeroOffset
-      , wave: Ripple.Ready
-      , relation: Motion.Independent
-      , start: bounds.marker
-      , nodeOffset: zeroOffset
-      , velocity: stationary
-      }
-  World
-    { environment
-    , region
-    , bodies: Array.mapWithIndex body measured
-    , links: []
-    , settling: Nothing
-    , paintedAt: mempty
-    , maxDragDistance: Pixels 0.0
+prepare environment measured = World
+  { environment
+  , region
+  , bodies: Array.mapWithIndex body measured
+  , links: []
+  , settling: Nothing
+  , paintedAt: mempty
+  , maxDragDistance: Pixels 0.0
+  }
+  where
+  padding = 4.0
+  region =
+    Contain.rectangle padding padding (environment.width - padding) (environment.height - padding)
+  body index { node, bounds } =
+    { index
+    , node
+    , home: bounds
+    , labelAdjustment: Spacing.noAdjustment
+    , labelShift: zeroOffset
+    , wave: Ripple.Ready
+    , relation: Motion.Independent
+    , start: bounds.marker
+    , nodeOffset: zeroOffset
+    , velocity: stationary
     }
 
 -- Cached link indices and fresh particles must use the same branch order.
@@ -103,34 +102,33 @@ branch :: Array NodeState -> Array NodeState
 branch = Array.filter (\body -> body.relation /= Motion.Independent)
 
 grab :: Connections -> Node -> World -> World
-grab connections held (World world) = do
-  let
-    -- Grab the dot where it appears and let the ring finish without moving it again
-    grip body
-      | Ripple.Passing began (Just _) <- body.wave =
-        (applyWave world.region world.paintedAt body)
-          { wave = Ripple.Passing began (Just zeroOffset) }
-      | otherwise = body
-    bodies = map capture world.bodies
-    capture original = body { start = marker body, velocity = stationary, relation = relation }
-      where
-      relation = Motion.relation connections held original.node
-      body = if relation == Motion.Held then grip original else original
-    displaced body = body.relation == Motion.Independent && not (atHome body)
-    settling =
-      if Array.any displaced bodies then map (_ { scope = Unheld }) world.settling else Nothing
-    moving = branch bodies
-    spring target child = do
-      parent <- Motion.following child.relation
-      source <- Array.findIndex (\other -> other.node == parent) moving
-      origin <- Array.index moving source
-      let
-        restLength = Geometry.distanceBetween origin.home.marker child.home.marker
-      pure { source, target, restLength }
-    links =
-      if world.environment.reduced then [] else Array.catMaybes (Array.mapWithIndex spring moving)
-  World
-    $ world { bodies = bodies, links = links, settling = settling, maxDragDistance = Pixels 0.0 }
+grab connections held (World world) = World
+  $ world { bodies = bodies, links = links, settling = settling, maxDragDistance = Pixels 0.0 }
+  where
+  -- Grab the dot where it appears and let the ring finish without moving it again
+  grip body
+    | Ripple.Passing began (Just _) <- body.wave =
+      (applyWave world.region world.paintedAt body)
+        { wave = Ripple.Passing began (Just zeroOffset) }
+    | otherwise = body
+  bodies = map capture world.bodies
+  capture original = body { start = marker body, velocity = stationary, relation = relation }
+    where
+    relation = Motion.relation connections held original.node
+    body = if relation == Motion.Held then grip original else original
+  displaced body = body.relation == Motion.Independent && not (atHome body)
+  settling =
+    if Array.any displaced bodies then map (_ { scope = Unheld }) world.settling else Nothing
+  moving = branch bodies
+  spring target child = do
+    parent <- Motion.following child.relation
+    source <- Array.findIndex (\other -> other.node == parent) moving
+    origin <- Array.index moving source
+    let
+      restLength = Geometry.distanceBetween origin.home.marker child.home.marker
+    pure { source, target, restLength }
+  links =
+    if world.environment.reduced then [] else Array.catMaybes (Array.mapWithIndex spring moving)
 
 -- A marker with its own animation already owns the trip to its destination
 retarget :: World -> World -> Maybe Node -> World

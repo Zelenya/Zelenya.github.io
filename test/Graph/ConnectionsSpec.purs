@@ -4,6 +4,7 @@ import Prelude
 
 import Data.Array as Array
 import Data.Array.NonEmpty as NEA
+import Data.Enum.Generic (genericToEnum)
 import Data.Foldable (all, foldM)
 import Data.Maybe (Maybe(..), isNothing)
 import Effect (Effect)
@@ -19,6 +20,10 @@ runTests = do
   log "The authored graph has unique keys and two rooted trees"
   let
     keys = map (_.key <<< describe) nodes
+    -- Generic enumeration stays in the test bundle
+    constructors = Array.mapMaybe toNode (Array.range 0 (Array.length nodes))
+    toNode :: Int -> Maybe Node
+    toNode = genericToEnum
     roots = Array.filter (isNothing <<< _.mainParent <<< describe) nodes
     -- Check for cycles independently of the lineage function under test
     rooted seen node
@@ -28,6 +33,7 @@ runTests = do
         Just parent -> rooted (Array.cons node seen) parent
     known node = Array.elem node nodes
     valid
+      | nodes /= constructors = Failed "Paint order must include every node in declaration order"
       | Array.nub keys /= keys = Failed "Duplicate node keys"
       | roots /= [ Care, Jay ] = Failed "Unexpected roots"
       | not (all (rooted []) nodes) = Failed "Cycle or missing parent"

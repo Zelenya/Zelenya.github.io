@@ -21,7 +21,7 @@ import Data.Array as Array
 import Data.Either (Either(..), either)
 import Data.Foldable (and, any, foldl, foldM, sum)
 import Data.Int (toNumber)
-import Data.Maybe (Maybe(..), fromMaybe)
+import Data.Maybe (Maybe(..), fromMaybe, maybe)
 import Data.Number (abs, pi, sqrt)
 import Graph.Connections
   (Connections, belongsToBranch, parentOf, original, reconnect, shuffleOptions)
@@ -180,7 +180,7 @@ place search previous canvas@{ viewport } graph (Pixels spacing) measured =
     { worst: max issue plan.worst
     , issues: if issue == Clear then plan.issues else plan.issues + 1
     , boxes: [ markerBox node bounds, caption ] <> boxes
-    , lines: fromMaybe plan.lines (flip Array.cons plan.lines <$> edge)
+    , lines: maybe plan.lines (flip Array.cons plan.lines) edge
     , placed: Array.cons item plan.placed
     }
     where
@@ -206,22 +206,22 @@ place search previous canvas@{ viewport } graph (Pixels spacing) measured =
     reserve plan (item { bounds = result }) choice.issue
     where
     result = Geometry.nodeBounds choice.marker bounds.radius choice.label
-    choice = if node == Care then check fallback bounds.marker else spiral 0 fallback
+    choice = if node == Care then check clearance fallback bounds.marker else spiral 0 fallback
     parentItem = parentFor plan node
     separation
       | contact = spacing * 0.75
-      | Branch _ _ <- search = spacing
+      | local = spacing
       -- Keep enough room for labels on branches deepened by reconnecting
       | otherwise = spacing * 2.0 / toNumber (min 4 (Array.length (graph.path node)))
     children
-      | search == Standard Fresh && size > 1 =
+      | fresh && node /= Care && size > 1 =
         map _.bounds.marker $ Array.filter (\child -> graph.parent child.node == Just node) measured
       | otherwise = []
     region = regionFor canvas graph node
     parent = _.bounds.marker <$> parentItem
     origin = fromMaybe bounds.marker parent
     limitReach =
-      Pixels (separation * if local then 0.53 else if viewport == Mobile then 2.0 else 1.42)
+      Pixels (separation * if local then 0.53 else if viewport == Mobile then 2.5 else 1.42)
     preferred
       | resizing = bounds.marker
       | otherwise = Geometry.translate origin
@@ -251,18 +251,20 @@ place search previous canvas@{ viewport } graph (Pixels spacing) measured =
       (\end -> Geometry.intersects 2.0 { start: bounds.marker, end } (labelAt bounds.marker offset))
       children
     labels
-      | fresh && (node == Care || Array.null children) = offsets
+      | fresh && Array.null children = offsets
       | fresh = Array.sortWith coversChild offsets
       | otherwise = Array.sortWith
         (Geometry.distanceBetween bounds.label.center <<< _.center <<< labelAt bounds.marker)
         offsets
-    fits inset box@{ center: Position p, halfWidth, halfHeight } =
-      inside && not (Array.any (\other -> Geometry.axisGap box other < clearance) boxes)
-      where
-      clipped = Contain.project region inset halfWidth halfHeight p.x p.y
-      inside = clipped.x == p.x && clipped.y == p.y
-    hits = Geometry.intersects (if fresh then 1.5 else 0.5)
-    blocked box = Array.any (flip hits box) lines
+    overlaps minimumGap box other = Geometry.axisGap box other < minimumGap
+    fits minimumGap inset box@{ center: Position p, halfWidth, halfHeight } =
+      Contain.project region inset halfWidth halfHeight p.x p.y
+        == p
+        && not (Array.any (overlaps minimumGap box) boxes)
+    lineGap = if fresh then 1.5 else 0.5
+    hits = Geometry.intersects lineGap
+    crossesBox marginPx box = Array.any (flip (Geometry.intersects marginPx) box) lines
+    blocked = crossesBox lineGap
     visibleObstacle { bounds: b } =
       if Just b.marker == parent then Nothing else Just (Geometry.square b.marker b.radius)
     fixed = Array.mapMaybe visibleObstacle placed
@@ -304,8 +306,9 @@ place search previous canvas@{ viewport } graph (Pixels spacing) measured =
         fresh && any (\p -> Geometry.distanceBetween p point < Pixels (separation * 0.53)) parent
     -- Prefer a roomier caption, keeping the first valid one as a fallback
     separated label =
-      not (Array.any (\other -> Geometry.axisGap label other.bounds.label < 16.0) placed)
-        && not (Array.any (flip (Geometry.intersects 8.0) label) lines)
+      not (crossesBox 8.0 label || Array.any (overlaps labelGap label <<< _.bounds.label) placed)
+      where
+      labelGap = if fresh then 24.0 else 16.0
     caption marker valid = case Array.find valid options of
       Just first
         | (fresh || landing) && not (separated first) ->
@@ -322,12 +325,12 @@ place search previous canvas@{ viewport } graph (Pixels spacing) measured =
       close (Geometry.square marker bounds.radius) other.label
         || close (Geometry.square other.marker other.radius) label
       where
-      close icon text = Geometry.axisGap icon text < freshLabelGap + 6.0
+      close = overlaps (freshLabelGap + 6.0)
     target marker = Geometry.square marker targetRadius
     targets = map (target <<< _.bounds.marker) placed
-    check best marker
-      | tooShort marker || not (fits markerInset (dot { center = marker })) = best
-      | Array.any (\other -> Geometry.axisGap (target marker) other < 0.0) targets = best
+    check minimumGap best marker
+      | tooShort marker || not (fits minimumGap markerInset (dot { center = marker })) = best
+      | Array.any (overlaps 0.0 (target marker)) targets = best
       | otherwise = fromMaybe best do
         guard (issue < best.issue && not coversMarker)
         label <- caption marker valid
@@ -343,17 +346,15 @@ place search previous canvas@{ viewport } graph (Pixels spacing) measured =
             count -> Crossing count
           | otherwise = Clear
         valid label =
-          fits margin area && not
+          fits minimumGap margin area && not
             (blocked area || any (flip hits area) edge || any (misplaced marker label) sibling)
           where
           area = captionBox search node label
         -- If space runs out, allow lines behind labels but never through markers
         hitsMarker line = Array.any (Geometry.intersects 3.0 line) fixed
-        coversMarker
-          | issue == Obscured = any hitsMarker edge
-            || Array.any (flip (Geometry.intersects 3.0) (Geometry.square marker bounds.radius))
-                 lines
-          | otherwise = false
+        coversMarker = issue
+          == Obscured
+          && (any hitsMarker edge || crossesBox 3.0 (Geometry.square marker bounds.radius))
     fallback = { marker: bounds.marker, label: labelAt bounds.marker above, issue: NoRoom }
     -- A golden-angle spiral samples the disk evenly without sorting a grid
     spiral index best
@@ -363,8 +364,10 @@ place search previous canvas@{ viewport } graph (Pixels spacing) measured =
       -- Tight angles alone should never trigger a full layout retry
       | best.issue == Crowded && index > 24 = best { issue = Clear }
       | index > limit && (best.issue /= NoRoom || index > thoroughLimit) = best
-      | otherwise = spiral (index + 1) (check best point)
+      | otherwise = spiral (index + 1) (check minimumGap best point)
         where
+        -- Try the caption gap near the preferred point before allowing a tighter fit.
+        minimumGap = if fresh && index < 8 then freshLabelGap else clearance
         n = toNumber index
         radius = separation * 3.0 * sqrt (n / toNumber limit)
         ray = Geometry.unitVector (Radians (pi * (3.0 - sqrt 5.0) * n))

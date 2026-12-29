@@ -27,44 +27,42 @@ envelope age
 -- Check the whole path so a fast pointer can't skip a dot
 -- Keep the first direction so the ripple doesn't reverse at the center
 sweep :: Source -> Milliseconds -> Position -> Position -> Position -> Number -> Wave -> Wave
-sweep source now from to = do
-  let
-    path = Geometry.offsetFrom from to
-    Pixels travel = Geometry.distance path
-    { reach, strength } = case source of
-      Pointer -> { reach: 17.0, strength: Just 7.0 }
-      ProjectPointer -> { reach: 9.0, strength: Nothing }
-      Drag -> { reach: 30.0, strength: Just 10.0 }
-    minTravel = 0.75
-    axis@(Offset direction) = Geometry.scale (1.0 / max minTravel travel) path
-    encounter point range = do
-      let
-        relative@(Offset delta) = Geometry.offsetFrom from point
-        ahead = delta.x * direction.x + delta.y * direction.y
-        nearest = Geometry.translate from (Geometry.scale (min travel ahead) axis)
-      if ahead < 0.0 || Geometry.distanceBetween nearest point > Pixels range
-      then Ready
-      else Passing now $ strength <#> \force -> do
-        let
-          side = Geometry.addOffsets relative (Geometry.scale (-ahead) axis)
-          Pixels gap = Geometry.distance side
-          normal =
-            Geometry.addOffsets (Geometry.scale 0.72 axis) (Geometry.scale (1.0 / range) side)
-          Pixels magnitude = Geometry.distance normal
-          amount = force * (1.0 - 0.66 * smoothstep (min 1.0 (gap / range)))
-        Geometry.scale (amount / magnitude) normal
-    respond point radius wave = case wave of
-      Ready -> encounter point range
-      Passing _ _ -> wave
-      -- A single sample can cross the entire dot after pausing outside it
-      Latched
-        | outside from -> encounter point range
-        | outside to -> Ready
-        | otherwise -> Latched
+sweep source now from to = if travel < minTravel then \_ _ wave -> wave else respond
+  where
+  path = Geometry.offsetFrom from to
+  Pixels travel = Geometry.distance path
+  { reach, strength } = case source of
+    Pointer -> { reach: 17.0, strength: Just 7.0 }
+    ProjectPointer -> { reach: 9.0, strength: Nothing }
+    Drag -> { reach: 30.0, strength: Just 10.0 }
+  minTravel = 0.75
+  axis@(Offset direction) = Geometry.scale (1.0 / max minTravel travel) path
+  respond point radius = case _ of
+    Ready -> encounter point range
+    wave@(Passing _ _) -> wave
+    -- A single sample can cross the entire dot after pausing outside it
+    Latched
+      | outside from -> encounter point range
+      | outside to -> Ready
+      | otherwise -> Latched
+    where
+    range = reach + radius
+    outside p = Geometry.distanceBetween p point > Pixels (range + 20.0)
+  encounter point range =
+    if ahead < 0.0 || Geometry.distanceBetween nearest point > Pixels range
+    then Ready
+    else Passing now (displace <$> strength)
+    where
+    relative@(Offset delta) = Geometry.offsetFrom from point
+    ahead = delta.x * direction.x + delta.y * direction.y
+    nearest = Geometry.translate from (Geometry.scale (min travel ahead) axis)
+    displace force = Geometry.scale (amount / magnitude) normal
       where
-      range = reach + radius
-      outside p = Geometry.distanceBetween p point > Pixels (range + 20.0)
-  if travel < minTravel then \_ _ wave -> wave else respond
+      side = Geometry.addOffsets relative (Geometry.scale (-ahead) axis)
+      Pixels gap = Geometry.distance side
+      normal = Geometry.addOffsets (Geometry.scale 0.72 axis) (Geometry.scale (1.0 / range) side)
+      Pixels magnitude = Geometry.distance normal
+      amount = force * (1.0 - 0.66 * smoothstep (min 1.0 (gap / range)))
 
 advance :: forall r. Milliseconds -> { wave :: Wave | r } -> { wave :: Wave | r }
 advance (Milliseconds now) body

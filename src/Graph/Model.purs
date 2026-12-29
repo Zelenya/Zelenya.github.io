@@ -16,6 +16,7 @@ module Graph.Model
 import Prelude
 
 import Data.Array as Array
+import Data.Generic.Rep (class Generic)
 import Data.Maybe (Maybe(..))
 
 data Node
@@ -49,7 +50,7 @@ data Node
   | Email
   | LinkedIn
   | CV
-  derive (Eq)
+  derive (Eq, Generic)
 
 data Kind = CareRoot | Concept | Project ProjectStatus | Link String | Contact
 
@@ -57,6 +58,7 @@ data ProjectStatus = Published String | ComingSoon
 
 type Details = { key :: String, label :: String, kind :: Kind, mainParent :: Maybe Node }
 
+-- Paint order also determines which neighbour gets focus on a tie
 nodes :: Array Node
 nodes =
   [ Care

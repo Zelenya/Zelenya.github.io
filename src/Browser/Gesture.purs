@@ -80,8 +80,10 @@ dragOffset press@{ scrollY: Pixels initial } point (Pixels scrollY) =
   Offset pull = scale (max 0.0 (1.0 - exp ((limit - travel) / 10.0))) movement
 
 -- Comparing consecutive events would miss a slow drag
-withinMovementTolerance :: Position -> Position -> Boolean
-withinMovementTolerance anchor point = distanceBetween anchor point <= Pixels 3.0
+movedFromAnchor :: Press -> Drag -> Position -> Boolean
+movedFromAnchor press drag point
+  | press.input == MouseOrPen = point /= drag.anchor
+  | otherwise = distanceBetween drag.anchor point > Pixels 3.0
 
 startDrag :: Position -> Timestamp -> Distance -> Drag
 startDrag position now scrollY =
@@ -93,9 +95,9 @@ shouldMove :: Press -> Drag -> Position -> Timestamp -> Boolean
 shouldMove press drag position now = position /= drag.position && not tremor
   where
   -- A queued move may have crossed a target and returned before the next frame.
-  nearby = withinMovementTolerance drag.anchor
-  resting = elapsedSince drag.lastMovedAt now >= tremorDelay
-  tremor = press.input /= MouseOrPen && resting && nearby drag.position && nearby position
+  atRest = not <<< movedFromAnchor press drag
+  tremor =
+    elapsedSince drag.lastMovedAt now >= tremorDelay && atRest drag.position && atRest position
 
 type Step = { movement :: Drag, elapsed :: Maybe Milliseconds, tracking :: Boolean }
 
@@ -105,11 +107,9 @@ trackMovement press drag now scrollY = { movement, elapsed, tracking: still < tr
   frame = drag { lastFrameAt = now, scrollY = scrollY }
   paused = elapsedSince drag.lastMovedAt now
   -- Reset the anchor only once per pause so slow movements still add up
-  moved
-    | press.input /= MouseOrPen = not (withinMovementTolerance drag.anchor drag.position)
-    | otherwise = drag.position /= drag.anchor
   movement
-    | scrollY /= drag.scrollY || moved = frame { anchor = drag.position, lastMovedAt = now }
+    | scrollY /= drag.scrollY || movedFromAnchor press drag drag.position =
+      frame { anchor = drag.position, lastMovedAt = now }
     | paused >= tremorDelay && elapsedSince drag.lastMovedAt drag.lastFrameAt < tremorDelay =
       frame { anchor = drag.position }
     | otherwise = frame

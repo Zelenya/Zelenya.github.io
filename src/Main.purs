@@ -35,12 +35,13 @@ signature = elem SVG
 
 renderNode :: Node -> Tree
 renderNode node = case info.kind of
-  CareRoot -> item "care" []
-    [ elem Button [ F.attr "type" "button", F.attr "disabled" "" ] (content [ drawing ] []) ]
+  CareRoot -> button "care" [ drawing ] []
   Contact -> item "contact" [ F.attr "aria-label" info.label ] (content [] [])
-  Concept -> item (if info.mainParent == Just Care then "major" else "")
-    ([ F.attr "aria-label" info.label ] <> relationship)
-    (content [] (if node == Art then [ signature ] else []))
+  Concept
+    | node == Art -> button "major" [] [ signature ]
+    | node == Play -> button "major" [] []
+    | otherwise -> item (if info.mainParent == Just Care then "major" else "")
+      ([ F.attr "aria-label" info.label ] <> relationship) (content [] [])
   Project ComingSoon ->
     item "project soon" ([ F.attr "aria-label" (info.label <> ", coming soon") ] <> relationship)
       (content [ drawing ] [ elem Small [ F.attr "textContent" "Coming soon" ] [] ])
@@ -59,6 +60,10 @@ renderNode node = case info.kind of
     Just parent -> [ F.attr "aria-description" ("Connected to " <> (describe parent).label) ]
     Nothing -> []
   item kind attrs = elem Li ([ F.attr "id" info.key, F.class_ kind ] <> attrs)
+  button kind artwork caption = item kind []
+    [ elem Button ([ F.attr "type" "button", F.attr "disabled" "" ] <> relationship)
+        (content artwork caption)
+    ]
   linked kind artwork url = item kind []
     [ elem Anchor ([ F.attr "href" url, F.attr "aria-label" info.label ] <> target <> relationship)
         (content artwork [])

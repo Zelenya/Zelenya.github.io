@@ -14,6 +14,7 @@ module Browser.Page
   , lineFor
   , enable
   , find
+  , identify
   , setClass
   , clear
   , schedule
@@ -37,7 +38,7 @@ import Effect.Timer as Timer
 import Graph.Connections
   (Connections, availableParents, belongsToBranch, edges, lineage, original, parentOf, seededOrder)
 import Graph.Geometry (Position, zeroOffset)
-import Graph.Model (Node(..), describe, findNode, isProject, nodes)
+import Graph.Model (Node(..), describe, findNode, isProject, nodeForKey, nodes)
 import Physics.Spacing (Placement, Visibility(..))
 import Random.LCG (Seed, randomSeed, unSeed)
 import Web.DOM.DOMTokenList as Token
@@ -56,6 +57,9 @@ setClass element name enabled = do
 
 find :: Element -> String -> MaybeT Effect Element
 find parent selector = MaybeT $ querySelector (QuerySelector selector) (Element.toParentNode parent)
+
+identify :: Element -> MaybeT Effect Node
+identify item = MaybeT $ nodeForKey <$> Element.id item
 
 type NodeElement =
   { node :: Node
@@ -137,8 +141,11 @@ enable page connections = do
   { careButton, elements } = bindings page
   configure entry@{ node, native } = do
     -- Allow arrow focus on static nodes without adding them to the Tab order
-    unless (isJust native) $ set "tabindex" (if editable || explorable then "0" else "-1")
-    when explorable $ set "role" "button"
+    unless (isJust native) $ set "tabindex" (if editable then "0" else "-1")
+    -- WebKit can skip native buttons in its default Tab order
+    when (node == Art || node == Play) do
+      set "tabindex" "0"
+      Element.removeAttribute "disabled" (focusTarget entry)
     when (node == Play) $ set "aria-label" playLabel
     set "aria-keyshortcuts" shortcuts
     for_ (parentOf connections node) \parent ->
@@ -148,7 +155,6 @@ enable page connections = do
     playLabel
       | parentOf connections JustDraw == Just Art = "Play, replay Just Draw’s landing"
       | otherwise = "Play, bounce between projects"
-    explorable = node == Art || node == Play
     editable = not (Array.null (availableParents connections node))
     hint = if editable then ". Shift and left or right arrow to reconnect." else ""
     navigation = "ArrowLeft ArrowRight ArrowUp ArrowDown Home"
@@ -174,25 +180,6 @@ type Feedback =
 
 feedback :: Page -> Window.Window -> Seed -> Boolean -> Connections -> Effect Feedback
 feedback page@(Page { firstIdle }) win seed reduced connections = do
-  let
-    { canvas, elements, lines } = bindings page
-    -- Idle playback gives Care a short lead before the project drawing starts.
-    idleDuration = 1900
-    projects = (seededOrder seed (Array.filter (isProject <<< _.node) elements)).order
-    moveToEnd entry order = Array.snoc (Array.deleteBy (eq `on` _.node) entry order) entry
-    links = Array.zipWith (\edge { line } -> { edge, line }) (edges connections) lines
-    toggleLines name matches enabled = for_ links \{ edge, line } ->
-      when (matches edge) $ setClass line name enabled
-    playProject entry enabled = do
-      for_ [ entry.node, Care ] \node -> mark node "playing" enabled
-      toggleLines "playing" (_.child >>> eq entry.node) enabled
-    mark node name enabled = for_ (itemFor page node) \item -> setClass item name enabled
-    highlight node enabled = do
-      let
-        path = lineage connections node
-        traced edge = edge.parent == node || Array.elem edge.child path
-      mark node "traced" enabled
-      toggleLines "traced" traced enabled
   -- A new gesture cancels the previous timer and clears its highlights
   clearCurrent <- Ref.new (pure unit)
   projectQueue <- Ref.new projects
@@ -212,7 +199,6 @@ feedback page@(Page { firstIdle }) win seed reduced connections = do
         first <- Ref.read firstIdle
         interval <- if first then pure 2000 else jitter <$> randomSeed
         after (interval - elapsed) playNextProject (pure unit)
-    jitter sample = 4000 + unSeed sample `mod` 2001
     playNextProject = do
       height <- Int.toNumber <$> Window.innerHeight win
       order <- Ref.read projectQueue
@@ -236,3 +222,23 @@ feedback page@(Page { firstIdle }) win seed reduced connections = do
     highlightBranch node =
       activate $ toggleLines "carried" (belongsToBranch connections node <<< _.child)
   pure { clearFeedback, highlightPath, highlightBranch, tap }
+  where
+  { canvas, elements, lines } = bindings page
+  -- Idle playback gives Care a short lead before the project drawing starts.
+  idleDuration = 1900
+  jitter sample = 4000 + unSeed sample `mod` 2001
+  projects = (seededOrder seed (Array.filter (isProject <<< _.node) elements)).order
+  moveToEnd entry order = Array.snoc (Array.deleteBy (eq `on` _.node) entry order) entry
+  links = Array.zipWith (\edge { line } -> { edge, line }) (edges connections) lines
+  toggleLines name matches enabled = for_ links \{ edge, line } ->
+    when (matches edge) $ setClass line name enabled
+  playProject entry enabled = do
+    for_ [ entry.node, Care ] \node -> mark node "playing" enabled
+    toggleLines "playing" (_.child >>> eq entry.node) enabled
+  mark node name enabled = for_ (itemFor page node) \item -> setClass item name enabled
+  highlight node enabled = do
+    mark node "traced" enabled
+    toggleLines "traced" traced enabled
+    where
+    path = lineage connections node
+    traced edge = edge.parent == node || Array.elem edge.child path

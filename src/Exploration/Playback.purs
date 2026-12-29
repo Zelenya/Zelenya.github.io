@@ -81,7 +81,7 @@ create win document view = do
 
   pencil active from = do
     clear active
-    frame (Array.mapMaybe (findNode bounds) [ Care, destination, JustDraw ])
+    frame (Array.mapMaybe (findNode bounds) [ destination, JustDraw ])
     for_ landing \{ draw, art, ms } -> do
       trail <- if ms == 0.0 then pure [] else flight draw
       ink <- if joined && not reduced then signature draw art else pure []
@@ -133,7 +133,7 @@ create win document view = do
     members
       | inviting = Array.nubEq ([ Play, Care, Art, JustDraw ] <> targets)
       | otherwise = [ root, Care ] <> targets
-    group = Array.mapMaybe (findNode bounds) members
+    group = Array.mapMaybe (findNode bounds) (Array.filter (_ /= Care) members)
     -- The invitation can highlight Just Draw even after it has left Play
     visits = if root == Play then Array.mapMaybe (itemFor page <<< _.to) steps else []
     labels = intercalate ", " (map (_.label <<< describe) targets)

@@ -58,9 +58,9 @@ settle canvas graph (Pixels spacing) measured seed = do
     particles = map particle measured
     charge =
       ManyBody.defaultConfig
-        { strength = const (-0.024 * spacing * spacing), distanceMin = 25.0, theta = 0.0 }
+        { strength = const (-0.054 * spacing * spacing), distanceMin = 25.0, theta = 0.0 }
     repel = ManyBody.initialize charge random particles
-    steps = 10
+    steps = 5
     settled p = { node: p.node, bounds: p.bounds { marker = Position { x: p.x, y: p.y } } }
   for_ (Array.range steps 1) \step -> do
     ManyBody.apply repel (easeInQuad (toNumber step / toNumber steps))

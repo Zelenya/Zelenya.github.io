@@ -145,32 +145,31 @@ placements now bodies = map _.item $ Array.sortWith _.index placed
     Descendant _ _ -> 2
     Parent -> 1
     Independent -> if body.nodeOffset == Geometry.zeroOffset then 0 else 1
-  place foreground body@{ index, home, nodeOffset } = do
-    let
-      labelOrigin = Geometry.translate home.label.center nodeOffset
-      center = Geometry.translate home.marker nodeOffset
-      marker = Geometry.square center (home.radius + 2.0)
-      labelOffset = Geometry.addOffsets body.labelAdjustment.offset body.labelShift
-      label = home.label { center = Geometry.translate labelOrigin labelOffset }
-      fade level { box, fadeRadius: reach } = min level (lerpClamped 0.2 1.0 (nearest / reach))
-        where
-        nearest = min (Geometry.rectangleGap marker box) (Geometry.rectangleGap label box)
-      crowded other = Geometry.rectangleGap label other.box < -7.0
-      visibility
-        | following body.relation == Nothing = NoDelay $ foldl fade 1.0 foreground
-        | Array.any crowded foreground = Crowded
-        | otherwise = NoDelay 1.0
-      Pixels travel = Geometry.distance nodeOffset
-      fadeRadius = clamp 0.1 12.0 (travel * 12.0 / 32.0)
-      add box = Array.cons { box, fadeRadius }
-      visible
-        | nodeOffset == Geometry.zeroOffset = foreground
-        | isCovered visibility = add marker foreground
-        | otherwise = add marker (add label foreground)
-      pose =
-        { nodeOffset, labelOffset, layer: layer body, visibility, ring: Ripple.ring now body.wave }
-      item = { node: body.node, marker: center, radius: home.radius, labelOrigin, label, pose }
-    { accum: visible, value: { index, item } }
+  place foreground body@{ index, home, nodeOffset } = { accum: visible, value: { index, item } }
+    where
+    labelOrigin = Geometry.translate home.label.center nodeOffset
+    center = Geometry.translate home.marker nodeOffset
+    marker = Geometry.square center (home.radius + 2.0)
+    labelOffset = Geometry.addOffsets body.labelAdjustment.offset body.labelShift
+    label = home.label { center = Geometry.translate labelOrigin labelOffset }
+    fade level { box, fadeRadius: reach } = min level (lerpClamped 0.2 1.0 (nearest / reach))
+      where
+      nearest = min (Geometry.rectangleGap marker box) (Geometry.rectangleGap label box)
+    crowded other = Geometry.rectangleGap label other.box < -7.0
+    visibility
+      | following body.relation == Nothing = NoDelay $ foldl fade 1.0 foreground
+      | Array.any crowded foreground = Crowded
+      | otherwise = NoDelay 1.0
+    Pixels travel = Geometry.distance nodeOffset
+    fadeRadius = clamp 0.1 12.0 (travel * 12.0 / 32.0)
+    add box = Array.cons { box, fadeRadius }
+    visible
+      | nodeOffset == Geometry.zeroOffset = foreground
+      | isCovered visibility = add marker foreground
+      | otherwise = add marker (add label foreground)
+    pose =
+      { nodeOffset, labelOffset, layer: layer body, visibility, ring: Ripple.ring now body.wave }
+    item = { node: body.node, marker: center, radius: home.radius, labelOrigin, label, pose }
 
 -- Hit testing uses the actual marker radius, without the extra clearance used for fading.
 type Located =
@@ -189,14 +188,14 @@ labelCenter body = Geometry.translate (Geometry.translate body.home.label.center
 confineLabel :: forall r. Contain.Region -> Body r -> Offset -> Offset
 confineLabel region body shift@(Offset delta)
   | shift == Geometry.zeroOffset = Geometry.zeroOffset
-  | otherwise = do
-    let
-      { halfWidth, halfHeight } = body.home.label
-      Position center = labelCenter body
-      allowed = Contain.project region 0.0 (halfWidth - labelPadding) (halfHeight - labelPadding)
-        (center.x + delta.x) (center.y + delta.y)
-      limit amount = clamp (min 0.0 amount) (max 0.0 amount)
+  | otherwise =
     Offset { x: limit delta.x (allowed.x - center.x), y: limit delta.y (allowed.y - center.y) }
+    where
+    { halfWidth, halfHeight } = body.home.label
+    Position center = labelCenter body
+    allowed = Contain.project region 0.0 (halfWidth - labelPadding) (halfHeight - labelPadding)
+      (center.x + delta.x) (center.y + delta.y)
+    limit amount = clamp (min 0.0 amount) (max 0.0 amount)
 
 retargetLabelShift :: forall r. Body r -> Body r -> Offset
 retargetLabelShift previous destination = Geometry.offsetFrom (labelCenter destination)

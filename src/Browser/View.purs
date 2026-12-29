@@ -7,7 +7,7 @@ import Browser.Page as Page
 import Control.Alt ((<|>))
 import Control.Monad.Maybe.Trans (MaybeT(..), lift, runMaybeT)
 import Data.Array as Array
-import Data.Foldable (foldMap, for_)
+import Data.Foldable (for_)
 import Data.Int as Int
 import Data.Maybe (Maybe(..), fromMaybe, isJust, maybe)
 import Data.Number (abs)
@@ -16,11 +16,11 @@ import Data.Traversable (for)
 import Effect (Effect)
 import Effect.Ref as Ref
 import Effect.Uncurried (EffectFn3, runEffectFn3)
-import Graph.Connections (Connections, edges, original, parentOf, lineage)
+import Graph.Connections (Connections, edges, original, parentOf)
 import Graph.Geometry (Distance(..), Offset(..), Position(..))
 import Graph.Geometry as Geometry
 import Graph.Layout (Canvas, Measured, Viewport)
-import Graph.Model (findNode, Connection, Node(..), nodeForKey)
+import Graph.Model (findNode, Connection, Node(..))
 import Graph.Navigation (FocusMove(..), nearest)
 import Graph.Placement (LayoutMode(..), usesInitialCaption)
 import Physics.Composition (arrange)
@@ -62,7 +62,7 @@ type View =
 foreign import setStylePropertyImpl :: EffectFn3 Element String String Unit
 
 setStyle :: Element -> String -> String -> Effect Unit
-setStyle = runEffectFn3 setStylePropertyImpl
+setStyle element name value = runEffectFn3 setStylePropertyImpl element name value
 
 measureNode :: DOMRect -> NodeElement -> Effect Measured
 measureNode canvas { node, marker, label } = ado
@@ -126,28 +126,25 @@ prepareEntrance endpoints line source target = do
   Position start = source.marker
   vector = Geometry.offsetFrom source.marker target.marker
   Offset drift = Geometry.limit (Pixels 10.0) (Geometry.scale (-0.09) vector)
-  pace :: Node -> Offset -> { stagger :: Milliseconds, duration :: Milliseconds }
-  pace parent movement@(Offset delta) =
-    { stagger:
-        Milliseconds $ if parent == Care then 45.0 * (1.0 + delta.y / max 1.0 length) else 0.0
-    , duration: Milliseconds (min 170.0 (70.0 + length * 0.36))
-    }
-    where
-    Pixels length = Geometry.distance movement
-  { stagger, duration } = pace source.node vector
   time (Milliseconds ms) = show ms <> "ms"
   branchTime element name delay =
     setStyle element name ("calc(var(--branch-start) + " <> time delay <> ")")
   -- Overlap strokes at junctions and fan out the lines from Care.
-  departure = stagger <> foldMap travel (lineage original source.node)
-  travel child = fromMaybe mempty do
-    parent <- parentOf original child
-    from <- findNode endpoints parent
-    to <- findNode endpoints child
-    let
-      { stagger: delay, duration: Milliseconds ms } =
-        pace parent (Geometry.offsetFrom from.marker to.marker)
-    pure (delay <> Milliseconds (ms * 0.75))
+  timing :: Endpoint -> Offset -> { departure :: Milliseconds, duration :: Milliseconds }
+  timing parent movement@(Offset delta) = { departure: delay, duration: Milliseconds travel }
+    where
+    Pixels length = Geometry.distance movement
+    travel = min 170.0 (70.0 + length * 0.36)
+    delay
+      | parent.node == Care = Milliseconds (45.0 * (1.0 + delta.y / max 1.0 length))
+      | otherwise = fromMaybe mempty do
+        above <- parentOf original parent.node >>= findNode endpoints
+        let
+          { departure: startAt, duration: Milliseconds ms } =
+            timing above (Geometry.offsetFrom above.marker parent.marker)
+        pure (startAt <> Milliseconds (ms * 0.75))
+
+  { departure, duration } = timing source vector
 
 -- Let the marker meet the dragged node without shifting its label or the hit test
 leanToward :: Element -> Position -> Position -> Effect Unit
@@ -175,13 +172,13 @@ type Settings =
   { viewport :: Viewport, reduced :: Boolean, seed :: Seed, previousGraph :: Connections }
 
 createView :: Window.Window -> Page -> Settings -> Maybe Drawing -> Effect (Maybe View)
-createView win page settings requested = runMaybeT do
-  initialScroll <- lift $ Window.scrollY win
-  lift $ setClass canvas "interactive" true
-  lift $ setClass canvas "restored" false
-  area@{ width, height } <- lift $ Element.getBoundingClientRect canvas
-  drawing <- lift $ layout area { viewport, width, height }
-  prepare area initialScroll drawing
+createView win page settings requested = do
+  initialScroll <- Window.scrollY win
+  setClass canvas "interactive" true
+  setClass canvas "restored" false
+  area@{ width, height } <- Element.getBoundingClientRect canvas
+  drawing <- layout area { viewport, width, height }
+  runMaybeT $ prepare area initialScroll drawing
   where
   { viewport, reduced, seed, previousGraph } = settings
   { canvas, elements, careButton, lines } = Page.bindings page
@@ -227,8 +224,22 @@ createView win page settings requested = runMaybeT do
   prepare :: DOMRect -> Number -> Drawing -> MaybeT Effect View
   prepare area initialScroll drawing = do
     -- Both arrays follow the authored child order, even after a reconnection
-    renderLines <- Array.zipWithA prepareConnection lines links
+    prepared <- Array.zipWithA prepareConnection lines (edges connections)
     feedback <- lift $ Page.feedback page win seed reduced connections
+    let
+      render preview placements = do
+        void $ Array.zipWithA renderNode elements placements
+        for_ prepared \entry -> entry.draw preview
+      highlight enabled = for_ prepared \entry -> entry.highlight enabled
+      moving enabled = setClass canvas "moving" enabled *> highlight enabled
+      clearDrag = markDrag Nothing []
+      rest = moving false *> clearDrag *> render Nothing resting
+      beginReturn = moving true
+      hold node parents = do
+        feedback.highlightBranch node
+        highlight false
+        setClass canvas "moving" true
+        markDrag (Just node) parents
     lift do
       setClass canvas "rearranged" rearranged
       void $ Array.zipWithA positionNode elements nodeBounds
@@ -245,10 +256,10 @@ createView win page settings requested = runMaybeT do
       , revealFocus
       , localPoint
       , invite
-      , hold: hold feedback
+      , hold
       , release: feedback.clearFeedback *> clearDrag
-      , render: render renderLines
-      , rest: rest renderLines
+      , render
+      , rest
       , beginReturn
       }
     where
@@ -259,23 +270,22 @@ createView win page settings requested = runMaybeT do
       setClass canvas "play-ready" enabled
       Element.setAttribute "aria-label" ("Care — " <> action) careButton
       Element.setAttribute "title" action careButton
-      for_ (Page.itemFor page Art) \art -> Element.setAttribute "aria-label" artLabel art
+      for_ (findNode elements Art) \art ->
+        Element.setAttribute "aria-label" artLabel (Page.focusTarget art)
       where
       artLabel = if enabled then "Art, connect Just Draw" else "Art, trace drawing projects"
       action
         | enabled = "Connect Just Draw to Art"
         | rearranged = "Return to original connections"
         | otherwise = "Shuffle connections"
-    links = edges connections
-    changedConnections = Array.mapMaybe changedConnection links
-    changedConnection { parent, child }
-      | parentOf previousGraph child == Just parent = Nothing
-      | otherwise = { item: _, line: _ } <$> Page.itemFor page parent <*> Page.lineFor page child
     endpoint { item, drawn } { node, bounds } = { node, item, marker: bounds.marker, drawn }
     endpoints = Array.zipWith endpoint elements nodeBounds
 
+    resting = Array.replicate (Array.length elements) atRest
     prepareConnection ::
-      Page.LineElement -> Connection -> MaybeT Effect (Maybe Connection -> Effect Unit)
+      Page.LineElement ->
+      Connection ->
+      MaybeT Effect { draw :: Maybe Connection -> Effect Unit, highlight :: Boolean -> Effect Unit }
     prepareConnection { line, drawn } { child, parent } = do
       source <- MaybeT $ pure $ findNode endpoints parent
       target <- MaybeT $ pure $ findNode endpoints child
@@ -285,32 +295,36 @@ createView win page settings requested = runMaybeT do
         let
           restLength = Geometry.distanceBetween source.marker target.marker
           stretch = Spacing.connectionOpacity viewport fromCare restLength
-        pure \preview -> do
-          let
-            joining = preview >>= \e ->
-              if e.child == child then findNode endpoints e.parent else Nothing
-            origin = fromMaybe source joining
-            joined = isJust joining
-          from <- Ref.read origin.drawn
-          to <- Ref.read target.drawn
-          previous <- Ref.read drawn
-          let
-            start = Geometry.translate origin.marker from.nodeOffset
-            end = Geometry.translate target.marker to.nodeOffset
-            visibility = Spacing.connectionVisibility from.visibility to.visibility
-            alpha = stretch (Geometry.distanceBetween start end)
-            next = { start, end, joined, alpha, level: visibility }
-            changed :: forall a. Eq a => (Page.LinePose -> a) -> Boolean
-            changed get = maybe true (\old -> get old /= get next) previous
-          when (joined && not reduced && origin.node /= Care) $ leanToward origin.item start end
-          when (changed _.joined) $ setClass line "joining" joined
-          when (changed _.start) $ point "1" start
-          when (changed _.end) $ point "2" end
-          when (changed _.level) $ setVisibility line visibility
-          when (changed _.alpha)
-            $ setStyle line "--stretch" (if alpha == 1.0 then "" else show alpha)
-          Ref.write (Just next) drawn
+          changedParent = parentOf previousGraph child /= Just parent
+          highlight enabled = when changedParent do
+            setClass source.item "receiving" enabled
+            setClass line "joined" enabled
+        pure { highlight, draw: drawLine source target stretch }
       where
+      drawLine source target stretch preview = do
+        let
+          joining = preview >>= \e ->
+            if e.child == child then findNode endpoints e.parent else Nothing
+          origin = fromMaybe source joining
+          joined = isJust joining
+        from <- Ref.read origin.drawn
+        to <- Ref.read target.drawn
+        previous <- Ref.read drawn
+        let
+          start = Geometry.translate origin.marker from.nodeOffset
+          end = Geometry.translate target.marker to.nodeOffset
+          visibility = Spacing.connectionVisibility from.visibility to.visibility
+          alpha = stretch (Geometry.distanceBetween start end)
+          next = { start, end, joined, alpha, level: visibility }
+          changed :: forall a. Eq a => (Page.LinePose -> a) -> Boolean
+          changed get = maybe true (\old -> get old /= get next) previous
+        when (joined && not reduced && origin.node /= Care) $ leanToward origin.item start end
+        when (changed _.joined) $ setClass line "joining" joined
+        when (changed _.start) $ point "1" start
+        when (changed _.end) $ point "2" end
+        when (changed _.level) $ setVisibility line visibility
+        when (changed _.alpha) $ setStyle line "--stretch" (if alpha == 1.0 then "" else show alpha)
+        Ref.write (Just next) drawn
       fromCare = parent == Care
       point suffix (Position p) = do
         Element.setAttribute ("x" <> suffix) (show p.x) line
@@ -328,10 +342,7 @@ createView win page settings requested = runMaybeT do
         HTMLElement.focus
       -- Focusing the active button again won't scroll it into view
       when (node == Care && target == Just Care) (reveal Care)
-    selected selector = do
-      item <- find canvas selector
-      key <- lift $ Element.id item
-      MaybeT $ pure $ nodeForKey key
+    selected selector = find canvas selector >>= Page.identify
     focused = selected "li:focus-visible, li:has(:focus-visible)"
     restoreFeedback feedback =
       runMaybeT (focused <|> selected ".hover-enabled li:hover") >>= feedback.highlightPath
@@ -347,24 +358,6 @@ createView win page settings requested = runMaybeT do
         y = documentTop - scrollY + center.y
       when (y - halfHeight < 8.0 || y + halfHeight > viewportHeight - 8.0)
         $ Window.scrollBy 0 (Int.round (y - viewportHeight / 2.0)) win
-    highlightReconnections enabled = for_ changedConnections \{ item, line } -> do
-      setClass item "receiving" enabled
-      setClass line "joined" enabled
-    beginReturn = setClass canvas "moving" true *> highlightReconnections true
     markDrag held availableParents = for_ elements \{ item, node } -> do
       setClass item "held" (Just node == held)
       setClass item "available" (Array.elem node availableParents)
-    hold feedback node availableParents = do
-      feedback.highlightBranch node
-      highlightReconnections false
-      setClass canvas "moving" true
-      markDrag (Just node) availableParents
-    clearDrag = markDrag Nothing []
-    render renderLines preview placements = do
-      void $ Array.zipWithA renderNode elements placements
-      for_ renderLines \draw -> draw preview
-    rest renderLines = do
-      highlightReconnections false
-      clearDrag
-      setClass canvas "moving" false
-      render renderLines Nothing (Array.replicate (Array.length elements) atRest)

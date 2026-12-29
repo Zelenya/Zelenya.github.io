@@ -62,7 +62,7 @@ branches connections = { parent: parentOf connections, size, path }
     { node, path: trail, count: Array.length (Array.filter (Array.elem node) paths) }
   lookup = findNode (Array.zipWith entry nodes paths)
 
--- Start the largest branches opposite each other on the long axis
+-- Alternate sides on tall canvases so the two largest branches grow in opposite directions.
 initialPositions :: Seed -> Canvas -> Branches -> Array { node :: Node, marker :: Position }
 initialPositions seed { width, height, viewport } graph =
   placeBranch Care center axis <> placeBranch Jay contact (Radians $ pi / 2.0)
@@ -77,8 +77,8 @@ initialPositions seed { width, height, viewport } graph =
       handedness <- choose 1.0 (-1.0)
       rotation <- choose 0.0 pi
       contactOffset <- (\n -> 0.30 + 0.07 * n) <$> sample
-      firstSkew <- centered 0.8
-      secondSkew <- centered 0.8
+      firstSkew <- centered 0.5
+      secondSkew <- centered 0.5
       contactDepth <- (\n -> 0.78 + 0.08 * n) <$> sample
       in { tilt, handedness, rotation, contactOffset, firstSkew, secondSkew, contactDepth }
   longAxis = if height > width then pi / 2.0 else 0.0
@@ -93,7 +93,7 @@ initialPositions seed { width, height, viewport } graph =
     Mobile -> Position { x: width / 2.0, y: (contactRegion height).greeting }
     Desktop -> Position { x: width * (0.5 + side * contactOffset), y: height * contactDepth }
       where
-      -- Use the corner opposite the branch that grows downwards
+      -- Leave the downward end of the tilted axis free
       Offset direction = unitVector axis
       side = if direction.y * direction.x > 0.0 then -1.0 else 1.0
   placeBranch node marker@(Position p) (Radians direction) =
@@ -101,7 +101,9 @@ initialPositions seed { width, height, viewport } graph =
     where
     branch = children node
     count = toNumber (Array.length branch)
-    slot index = toNumber (index `mod` 2) + toNumber (index / 2) * 2.0 / count
+    slot index = case viewport of
+      Desktop -> toNumber index * 2.0 / count
+      Mobile -> toNumber (index `mod` 2) + toNumber (index / 2) * 2.0 / count
     around index _ = Radians $ direction + handedness * slot index * pi + skew index
     outward index _ =
       Radians $ direction + branchSpread (handedness * ((toNumber index + 0.5) / count - 0.5))
@@ -118,11 +120,16 @@ initialPositions seed { width, height, viewport } graph =
         { x: p.x + reach * horizontalReach * ray.x, y: p.y + reach * verticalReach * ray.y }
   center = Position { x: width / 2.0, y: height / 2.0 }
   isDominantBranch node = graph.size node * 2 > Array.length nodes
-  -- Break equal-size ties so Art and Play start on the same side of Care
+  -- Keep the pencil flight short. On desktop the other spokes stay in seeded order.
+  -- On mobile the size tie-break puts Art and Play on the same side of the fan.
+  pencilPair node = node == Play || node == Art
   bySize a b = compare (graph.size b) (graph.size a) <> compare (b == Art) (a == Art)
+  sortChildren parent
+    | parent == Care && viewport == Desktop = Array.sortWith pencilPair
+    | otherwise = Array.sortBy bySize
   children parent
     | graph.size parent == 1 = []
-    | otherwise = Array.sortBy bySize $ Array.filter (graph.parent >>> eq (Just parent)) order
+    | otherwise = sortChildren parent $ Array.filter (graph.parent >>> eq (Just parent)) order
   -- Leave room for the outer links to keep growing away from Care
   horizontalReach = width * 0.12
   verticalReach = height * if viewport == Mobile then 0.14 else 0.12

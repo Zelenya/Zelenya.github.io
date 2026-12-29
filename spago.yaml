@@ -5,6 +5,7 @@ package:
     - control
     - datetime
     - effect
+    - either
     - foldable-traversable
     - functions
     - hylograph-forces
@@ -30,6 +31,7 @@ package:
     main: Test.Main
     dependencies:
       - console
+      - enums
       - quickcheck
       - strings
 workspace:
