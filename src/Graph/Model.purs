@@ -113,7 +113,7 @@ describe = case _ of
   Gardening -> concept "garden" "Gardening" Care
   Water -> project "water" "Water" Gardening "https://github.com/Zelenya/water"
   Play -> concept "play" "Play" Care
-  JobHuntSimulator -> project "game" "Job Hunt Sim" Play "https://github.com/Zelenya/tech-simulator"
+  JobHuntSimulator -> project "game" "Job Hunt Sim" Play "https://zelenya.com/tech-simulator/"
   JustDraw -> project "draw" "Just Draw" Play "https://zelenya.com/just-draw"
   Engineering -> concept "eng" "Engineering" Care
   DevEx -> concept "devex" "DevEx" Engineering
